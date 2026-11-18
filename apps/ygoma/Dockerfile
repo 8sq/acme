@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
-FROM node:24.22.1-trixie-slim AS build
-RUN npm install -g pnpm@12.16.0
+FROM node:24.22.3-trixie-slim AS build
+RUN npm install -g pnpm@12.18.0
 WORKDIR /repo
 
 # The lockfile alone keys the download layer, so editing sources skips it.
@@ -17,7 +17,7 @@ RUN pnpm --filter @acme/ygoma build
 RUN pnpm --filter @acme/ygoma deploy --prod /deploy
 
 # Same base as the build stage, so native modules keep a matching ABI.
-FROM node:24.22.1-trixie-slim
+FROM node:24.22.3-trixie-slim
 ENV NODE_ENV=production \
     PORT=3000 \
     DEFAULT_DATABASE_URL=sqlite:/var/lib/ygoma/ygoma.db
