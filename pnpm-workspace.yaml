@@ -20,7 +20,7 @@ catalog:
   "@types/better-sqlite3": "9.6.0"
   "@types/node": "24.19.4"
   "@types/pg": "8.23.1"
-  "@types/react": "19.3.0"
+  "@types/react": "19.3.3"
   "@types/react-dom": "19.3.0"
   better-sqlite3: "13.2.0"
   isbot: "5.2.3"
