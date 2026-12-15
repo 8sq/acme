@@ -9,8 +9,11 @@
   "dependencies": {
     "@acme/shared": "workspace:*",
     "@cloudflare/vite-plugin": "catalog:",
+    "@cloudflare/vitest-plugin": "catalog:",
     "@react-router/dev": "catalog:",
-    "vite": "catalog:"
+    "vite": "catalog:",
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
   },
   "devDependencies": {
     "@acme/app": "workspace:*",

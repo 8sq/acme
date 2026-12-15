@@ -4,6 +4,10 @@ import { readEnv } from "./utils.ts";
 // Undocumented D1 limit, measured: longer names get API error 7400.
 const maxD1NameLength = 255;
 
+export const getD1Binding = (name: string) => {
+  return `${name.toUpperCase()}_DB`;
+};
+
 // `<worker>-<name>`, not wrangler's `<worker>-<binding>`: a re-created preview
 // Worker reconnects to its database by name, and `migrate` can find it.
 export const createD1Config =
@@ -26,7 +30,7 @@ export const createD1Config =
       }
 
       return {
-        binding: `${name.toUpperCase()}_DB`,
+        binding: getD1Binding(name),
         database_name: databaseName,
       };
     });

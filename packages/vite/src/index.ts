@@ -1,12 +1,13 @@
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { reactRouter } from "@react-router/dev/vite";
-import type { Plugin } from "vite";
+import type { PluginOption } from "vite";
 import { createD1Config } from "./d1.ts";
 import { checkDatabaseNames, createDatabasesPlugin } from "./databases.ts";
 import { createIdentityPlugin } from "./identity.ts";
 import { createMigratePlugin } from "./migrate.ts";
 import { createSsrPlugin } from "./ssr.ts";
 import { isWorkerd } from "./utils.ts";
+import { createVitestPlugins, skipUnderVitest } from "./vitest.ts";
 
 export interface Options {
   /**
@@ -17,8 +18,9 @@ export interface Options {
 
 /**
  * React Router, Cloudflare on workerd builds, and the `__ACME_*__` globals.
+ * Under Vitest, tests run on workerd with a local D1 per database.
  */
-const acme = ({ databases = [] }: Options = {}): Plugin[] => {
+const acme = ({ databases = [] }: Options = {}): PluginOption[] => {
   checkDatabaseNames(databases);
 
   const d1Config = createD1Config(databases);
@@ -34,8 +36,9 @@ const acme = ({ databases = [] }: Options = {}): Plugin[] => {
     createDatabasesPlugin(databases),
     createMigratePlugin(databases),
     createSsrPlugin(),
-    ...cloudflarePlugins,
-    ...reactRouterPlugins,
+    ...cloudflarePlugins.map((plugin) => skipUnderVitest(plugin)),
+    ...reactRouterPlugins.map((plugin) => skipUnderVitest(plugin)),
+    createVitestPlugins(databases),
   ];
 };
 

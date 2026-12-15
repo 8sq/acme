@@ -12,6 +12,7 @@ import {
   type Rolldown,
   type ViteBuilder,
 } from "vite";
+import { getD1Binding } from "./d1.ts";
 import { isWorkerd, readAppPackage } from "./utils.ts";
 
 const migrateEntryId = "virtual:acme/migrate";
@@ -186,7 +187,7 @@ const readD1DatabaseNames = (
     d1_databases?: { binding: string; database_name: string }[];
   };
   const entries = databases.map((name) => {
-    const binding = `${name.toUpperCase()}_DB`;
+    const binding = getD1Binding(name);
     const d1Database = d1Databases.find((entry) => entry.binding === binding);
     if (d1Database === undefined) {
       throw new Error(`no D1 binding ${binding} in ${configPath}`);
