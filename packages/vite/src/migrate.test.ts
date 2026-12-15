@@ -1,12 +1,18 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { Client } from "pg";
 import type { UserConfig } from "vite";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { startD1RestServer } from "../testing/d1-rest-server.ts";
 import { createMigratePlugin } from "./migrate.ts";
 
 const fixturePath = path.join(import.meta.dirname, "../fixtures/two-databases");
@@ -52,8 +58,10 @@ const runCommand = (
   });
 };
 
-const buildApp = async (root: string) => {
-  const run = await runCommand(reactRouterPath, ["build"], { cwd: root });
+const workerdEnv = { BUILD_TARGET: "workerd", ACME_WORKER_NAME: "fixture" };
+
+const buildApp = async (root: string, env: Record<string, string> = {}) => {
+  const run = await runCommand(reactRouterPath, ["build"], { cwd: root, env });
   if (run.code !== 0) throw new Error(run.stderr);
 };
 
@@ -71,7 +79,7 @@ const createSqliteEnv = () => {
 };
 
 const createPostgresDatabase = async (client: Client) => {
-  const database = `acme_test_${randomUUID().replaceAll("-", "")}`;
+  const database = `acme_test_${crypto.randomUUID().replaceAll("-", "")}`;
   await client.query(`create database ${database}`);
   const url = new URL(postgresUrl ?? "");
   url.pathname = `/${database}`;
@@ -160,7 +168,12 @@ const backends = [
   ...(postgresUrl ? [{ name: "postgres", createEnv: createPostgresEnv }] : []),
 ];
 
-// One fixture build for every describe: a build takes two seconds.
+// One fixture build per target for every describe: a build takes two seconds.
+// The workerd migrate.js runs from a directory without node_modules.
+await buildApp(fixturePath, workerdEnv);
+const d1Directory = mkdtempSync(path.join(tmpdir(), "acme-migrate-d1-"));
+const d1Script = path.join(d1Directory, "migrate.js");
+copyFileSync(path.join(fixturePath, "build/migrate.js"), d1Script);
 await buildApp(fixturePath);
 
 describe.each(backends)("migrate.js on $name", ({ createEnv }) => {
@@ -387,19 +400,113 @@ describe("the migrate plugin", () => {
   });
 });
 
-describe("the migrate build", () => {
-  it("fails when a migration reaches @acme/app/db", async () => {
-    const root = path.join(fixturePath, "../migration-imports-db");
-    const building = buildApp(root);
+describe("migrate.js on D1, copied out of a workerd build", () => {
+  const databaseNames = ["fixture-default", "fixture-audit"];
+  let server: Awaited<ReturnType<typeof startD1RestServer>>;
 
-    await expect(building).rejects.toThrow(
-      "migrations must use the db passed to up and down, never @acme/app/db:",
+  const runD1Migrate = (env: Record<string, string>, args: string[] = []) => {
+    return runCommand(process.execPath, [d1Script, ...args], {
+      cwd: d1Directory,
+      env,
+    });
+  };
+
+  const getD1Tables = (name: string) => {
+    const query = "select name from sqlite_master where type = 'table'";
+    const rows = server.getSqlite(name).prepare(query).all() as {
+      name: string;
+    }[];
+    return rows
+      .map((row) => row.name)
+      .filter((table) => !table.startsWith("acme_"))
+      .toSorted();
+  };
+
+  afterEach(async () => {
+    await server.close();
+  });
+
+  it("migrates every database to its latest, then back", async () => {
+    server = await startD1RestServer(databaseNames);
+    const run = await runD1Migrate(server.env);
+
+    expect(run).toMatchObject({ code: 0, stderr: "" });
+    expect(run.stdout.trim().split("\n")).toEqual([
+      "default: applying 00_0001_create_widget... done!",
+      "default: applying 00_0002_create_gadget... done!",
+      "default: applying 01_0001_create_gizmo... done!",
+      "audit: applying 00_0001_create_entry... done!",
+      "default: persisted",
+      "audit: persisted",
+    ]);
+    expect(getD1Tables("fixture-default")).toEqual([
+      "gadget",
+      "gizmo",
+      "widget",
+    ]);
+    expect(getD1Tables("fixture-audit")).toEqual(["entry"]);
+    expect(getD1Tables("fixture-default-old")).toEqual([]);
+
+    const revert = await runD1Migrate(server.env, [
+      "00_0001",
+      "--db",
+      "default",
+    ]);
+    expect(revert).toMatchObject({ code: 0, stderr: "" });
+    expect(getD1Tables("fixture-default")).toEqual(["widget"]);
+  });
+
+  it.each([
+    {
+      name: "without CLOUDFLARE_API_TOKEN",
+      env: { CLOUDFLARE_API_TOKEN: "" },
+      error: "CLOUDFLARE_API_TOKEN is not set",
+    },
+    {
+      name: "on a token D1 refuses",
+      env: { CLOUDFLARE_API_TOKEN: "wrong" },
+      error: "D1 answered 403: 7500: Authentication error",
+    },
+  ])("exits 1 $name, with nothing run", async ({ env, error }) => {
+    server = await startD1RestServer(databaseNames);
+    const run = await runD1Migrate({ ...server.env, ...env });
+
+    expect(run.code).toBe(1);
+    expect(run.stderr).toBe(`database "default": not migrated\n  ${error}\n`);
+    expect(getD1Tables("fixture-default")).toEqual([]);
+  });
+
+  it("exits 1 naming a database no deploy has created", async () => {
+    server = await startD1RestServer(["fixture-audit", "fixture-default-v2"]);
+    const run = await runD1Migrate(server.env);
+
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain(
+      "no D1 database named fixture-default: a deploy creates it",
     );
-    await expect(building).rejects.toThrow(
-      "app/migrations/default/00_0001_create_player.ts imports @acme/app/db",
-    );
-    await expect(building).rejects.toThrow(
-      "app/migrations/default/00_0002_backfill_player.ts imports app/players.ts imports @acme/app/db",
-    );
-  }, 60_000);
+  });
+});
+
+describe("the migrate build", () => {
+  it.each([
+    { target: "node", env: {} },
+    { target: "workerd", env: workerdEnv },
+  ])(
+    "fails on $target when a migration reaches @acme/app/db",
+    async ({ env }) => {
+      const root = path.join(fixturePath, "../migration-imports-db");
+      const building = buildApp(root, env);
+
+      await expect(building).rejects.toThrow(
+        "migrations must use the db passed to up and down, never @acme/app/db:",
+      );
+      await expect(building).rejects.toThrow(
+        "app/migrations/default/00_0001_create_player.ts imports @acme/app/db",
+      );
+      await expect(building).rejects.toThrow(
+        "app/migrations/default/00_0002_backfill_player.ts imports app/players.ts imports @acme/app/db",
+      );
+    },
+    60_000,
+  );
 });

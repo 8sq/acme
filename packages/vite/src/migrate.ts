@@ -1,11 +1,17 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
   checkMigrationNames,
   compareMigrationNames,
   getMigrationMajor,
 } from "@acme/shared/rules";
-import type { EnvironmentOptions, Plugin, Rolldown } from "vite";
+import {
+  build as viteBuild,
+  type EnvironmentOptions,
+  type Plugin,
+  type Rolldown,
+  type ViteBuilder,
+} from "vite";
 import { isWorkerd, readAppPackage } from "./utils.ts";
 
 const migrateEntryId = "virtual:acme/migrate";
@@ -170,6 +176,79 @@ const createMigrateOutput = (config: EnvironmentOptions) => {
   return { entryFileNames };
 };
 
+const readD1DatabaseNames = (
+  serverDirectory: string,
+  databases: readonly string[],
+) => {
+  const configPath = path.join(serverDirectory, "wrangler.json");
+  const configJson = readFileSync(configPath, "utf8");
+  const { d1_databases: d1Databases = [] } = JSON.parse(configJson) as {
+    d1_databases?: { binding: string; database_name: string }[];
+  };
+  const entries = databases.map((name) => {
+    const binding = `${name.toUpperCase()}_DB`;
+    const d1Database = d1Databases.find((entry) => entry.binding === binding);
+    if (d1Database === undefined) {
+      throw new Error(`no D1 binding ${binding} in ${configPath}`);
+    }
+    return [name, d1Database.database_name];
+  });
+  return Object.fromEntries(entries) as Record<string, string>;
+};
+
+// Beside build/server/, not in it: wrangler uploads every .js file there.
+// Bundled with every dependency, so it runs without node_modules.
+const buildD1Migrate = async (
+  builder: ViteBuilder,
+  databases: readonly string[],
+  migrations: DatabaseMigrations,
+) => {
+  const { root } = builder.config;
+  const serverOutDir = builder.environments.ssr?.config.build.outDir ?? "";
+  const serverDirectory = path.resolve(root, serverOutDir);
+  const d1Databases = readD1DatabaseNames(serverDirectory, databases);
+  const define = {
+    ...builder.config.define,
+    __ACME_APP_MAJOR__: String(readAppMajor(root)),
+    __ACME_D1_DATABASES__: JSON.stringify(d1Databases),
+  };
+  const entryPlugin: Plugin = {
+    name: "acme:migrate-d1",
+    resolveId: (id) => (id === migrateEntryId ? resolvedMigrateEntryId : null),
+    load: (id) => {
+      if (id !== resolvedMigrateEntryId) return;
+
+      return createMigrateEntry(migrations);
+    },
+    async buildEnd() {
+      await checkMigrationImports(this, root, migrations);
+    },
+  };
+  await viteBuild({
+    configFile: false,
+    root,
+    logLevel: builder.config.logLevel,
+    define,
+    plugins: [entryPlugin],
+    // `d1-rest` points @acme/app's `#runtime/db` at D1 over REST.
+    ssr: {
+      noExternal: true,
+      target: "node",
+      resolve: { conditions: ["d1-rest", "module", "node", "production"] },
+    },
+    build: {
+      ssr: true,
+      outDir: path.dirname(serverDirectory),
+      emptyOutDir: false,
+      copyPublicDir: false,
+      rolldownOptions: {
+        input: migrateEntryId,
+        output: { entryFileNames: "migrate.js", codeSplitting: false },
+      },
+    },
+  });
+};
+
 // A second server entry, so code shared with the app lands in shared chunks.
 export const createMigratePlugin = (databases: readonly string[]): Plugin => {
   let root = "";
@@ -197,11 +276,7 @@ export const createMigratePlugin = (databases: readonly string[]): Plugin => {
         return { build: { rolldownOptions: { output } } };
       },
     },
-    resolveId: (id) => {
-      if (id !== migrateEntryId) return;
-
-      return resolvedMigrateEntryId;
-    },
+    resolveId: (id) => (id === migrateEntryId ? resolvedMigrateEntryId : null),
     load: (id) => {
       if (id !== resolvedMigrateEntryId || !migrations) return;
 
@@ -211,6 +286,14 @@ export const createMigratePlugin = (databases: readonly string[]): Plugin => {
       if (this.environment.name !== "ssr" || !migrations || isWorkerd) return;
 
       await checkMigrationImports(this, root, migrations);
+    },
+    buildApp: {
+      order: "post",
+      handler: async (builder) => {
+        if (!migrations || !isWorkerd) return;
+
+        await buildD1Migrate(builder, databases, migrations);
+      },
     },
   };
 };
