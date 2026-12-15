@@ -169,5 +169,6 @@ export const acquireD1Lock = async (
     await clearLock(db, holder).catch(() => undefined);
   };
 
-  return { isTakeover, stoppedStep, markStep, release };
+  const isHeld = () => !isLost;
+  return { isTakeover, stoppedStep, markStep, isHeld, release };
 };

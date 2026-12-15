@@ -1,18 +1,14 @@
 import type { ControlledTransaction } from "kysely";
 import { acquireD1Lock, type Step } from "./d1-lock.server.ts";
-import { getDb, getDbKind } from "#runtime/db";
-import {
-  compareMigrationNames,
-  getMigrationMajor,
-  getMigrationSequence,
-} from "@acme/shared/rules";
+import { createRestorePoint, getDb, getDbKind } from "#runtime/db";
+import { compareMigrationNames } from "@acme/shared/rules";
 import { sql } from "kysely";
 import type {
   MigrationDb,
   MigrationEvent,
   Migrations,
 } from "./migrate.server.ts";
-import { getSteps } from "./version-check.server.ts";
+import { getSteps, getTargetIndex } from "./version-check.server.ts";
 
 const migrationTable = "acme_migration";
 
@@ -43,32 +39,12 @@ const createMigrationTable = async (db: MigrationDb) => {
   });
 };
 
-// The index of the last migration to keep applied, -1 for none.
-const getTargetIndex = (names: readonly string[], target: string) => {
-  if (target === "none") {
-    return -1;
-  }
-
-  if (/^\d+$/u.test(target)) {
-    const major = Number(target);
-    return names.findLastIndex((name) => getMigrationMajor(name) === major);
-  }
-
-  const version = /^(\d+)_(\d+)$/u.exec(target);
-  if (version === null) {
-    return names.indexOf(target);
-  }
-
-  const [major, sequence] = version.slice(1).map(Number);
-  return names.findIndex((name) => {
-    const isMajor = getMigrationMajor(name) === major;
-    return isMajor && getMigrationSequence(name) === sequence;
-  });
-};
-
 type Report = (event: MigrationEvent) => void;
 // D1 records the step in its lock row, for a run that takes over.
 type MarkStep = (step: Step | null) => Promise<void>;
+
+type D1Lock = Awaited<ReturnType<typeof acquireD1Lock>>;
+type RestorePoint = NonNullable<Awaited<ReturnType<typeof createRestorePoint>>>;
 
 // `targetCount` is how many migrations, in name order, stay applied.
 interface DatabaseRun {
@@ -76,9 +52,13 @@ interface DatabaseRun {
   migrations: Migrations;
   targetCount: number;
   transaction?: ControlledTransaction<unknown>;
+  d1Lock?: D1Lock;
+  restorePoint?: RestorePoint;
   running?: string;
   hasSteps: boolean;
   isCommitted: boolean;
+  isRestored: boolean;
+  restoreError?: unknown;
 }
 
 const runSteps = async (
@@ -134,19 +114,25 @@ const lockPostgres = async (db: MigrationDb) => {
   await sql`set local lock_timeout to default`.execute(db);
 };
 
+// Locks stay held until the run ends: no run migrates under a restore.
+// The bookmark comes after the lock, so a restore keeps the lock held.
 const runD1 = async (db: MigrationDb, run: DatabaseRun, report: Report) => {
   const { database } = run;
   const lock = await acquireD1Lock(db, database);
+  run.d1Lock = lock;
   if (lock.isTakeover) {
     report({ type: "lockTakenOver", database, stoppedStep: lock.stoppedStep });
   }
 
-  try {
-    await runSteps(db, run, report, lock.markStep);
-    run.isCommitted = true;
-  } finally {
-    await lock.release();
+  const restorePoint = await createRestorePoint(database);
+  if (restorePoint !== null) {
+    run.restorePoint = restorePoint;
+    const { bookmark } = restorePoint;
+    report({ type: "restorePoint", database, bookmark });
   }
+
+  await runSteps(db, run, report, lock.markStep);
+  run.isCommitted = true;
 };
 
 const migrateUncommitted = async (run: DatabaseRun, report: Report) => {
@@ -178,15 +164,52 @@ const rollBack = async (databaseRuns: readonly DatabaseRun[]) => {
   }
 };
 
+// Only while its lock is held: once lost, another run may be migrating.
+const restoreD1 = async (databaseRuns: readonly DatabaseRun[]) => {
+  for (const run of databaseRuns) {
+    const { restorePoint, d1Lock } = run;
+    if (restorePoint === undefined || !run.hasSteps) continue;
+
+    if (d1Lock?.isHeld() !== true) {
+      run.restoreError = new Error("lost the migration lock");
+      continue;
+    }
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- one database at a time
+      await restorePoint.restore();
+      run.isRestored = true;
+    } catch (error) {
+      run.restoreError = error;
+    }
+  }
+};
+
+const releaseD1Locks = async (databaseRuns: readonly DatabaseRun[]) => {
+  for (const { d1Lock } of databaseRuns) {
+    // oxlint-disable-next-line no-await-in-loop -- one database at a time
+    await d1Lock?.release();
+  }
+};
+
 const reportOutcomes = (
   databaseRuns: readonly DatabaseRun[],
   report: Report,
+  hasFailed: boolean,
 ) => {
   for (const run of databaseRuns) {
+    if (!run.hasSteps) continue;
+
+    const { database, restorePoint, restoreError } = run;
     // Without a transaction (D1), the steps before a failure stay applied.
-    const isKept = run.isCommitted || run.transaction === undefined;
-    const type = isKept ? "persisted" : "rolledBack";
-    if (run.hasSteps) report({ type, database: run.database });
+    const isKept =
+      !run.isRestored && (run.isCommitted || run.transaction === undefined);
+    report({ type: isKept ? "persisted" : "rolledBack", database });
+    if (hasFailed && isKept && restorePoint !== undefined) {
+      const { command } = restorePoint;
+      const reason =
+        restoreError instanceof Error ? restoreError.message : undefined;
+      report({ type: "restoreCommand", database, command, reason });
+    }
   }
 };
 
@@ -210,15 +233,17 @@ const createDatabaseRun = (
     targetCount,
     hasSteps: false,
     isCommitted: false,
+    isRestored: false,
   };
 };
 
 export const migrateDatabases = async (
   migrationsByDatabase: Record<string, Migrations>,
   databases: readonly string[],
-  target: string | undefined,
+  options: { target?: string; restoreOnFailure: boolean },
   report: Report,
 ) => {
+  const { target, restoreOnFailure } = options;
   const databaseRuns: DatabaseRun[] = databases.map((database) => {
     const migrations = migrationsByDatabase[database] ?? {};
     return createDatabaseRun(database, migrations, target);
@@ -226,6 +251,7 @@ export const migrateDatabases = async (
 
   let activeRun: DatabaseRun | undefined;
   let isCommitting = false;
+  let hasFailed = false;
   try {
     for (const run of databaseRuns) {
       activeRun = run;
@@ -240,7 +266,9 @@ export const migrateDatabases = async (
       run.isCommitted = true;
     }
   } catch (error) {
+    hasFailed = true;
     await rollBack(databaseRuns);
+    if (restoreOnFailure) await restoreD1(databaseRuns);
     if (activeRun === undefined) throw error;
 
     const { database, running } = activeRun;
@@ -250,6 +278,7 @@ export const migrateDatabases = async (
     const message = `database "${database}": ${failure}`;
     throw new Error(message, { cause: error });
   } finally {
-    reportOutcomes(databaseRuns, report);
+    await releaseD1Locks(databaseRuns);
+    reportOutcomes(databaseRuns, report, hasFailed);
   }
 };

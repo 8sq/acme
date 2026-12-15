@@ -62,7 +62,40 @@ interface FakeDatabase {
   uuid: string;
   name: string;
   sqlite: Database.Database;
+  snapshots: Map<string, Buffer>;
+  isRestoreBroken: boolean;
 }
+
+// Same 59-character shape as D1's, which its restore checks.
+const createBookmark = (count: number) => {
+  const serial = String(count).padStart(8, "0");
+  return `${serial}-00000000-00000000-${randomUUID().replaceAll("-", "")}`;
+};
+
+const travelInTime = (
+  response: ServerResponse,
+  database: FakeDatabase,
+  action: string,
+  url: URL,
+) => {
+  if (action === "bookmark") {
+    const bookmark = createBookmark(database.snapshots.size);
+    database.snapshots.set(bookmark, database.sqlite.serialize());
+    reply(response, 200, { success: true, result: { bookmark } });
+    return;
+  }
+
+  const snapshot = database.snapshots.get(
+    url.searchParams.get("bookmark") ?? "",
+  );
+  if (snapshot === undefined || database.isRestoreBroken) {
+    fail(response, 400, "Invalid property: bookmark");
+    return;
+  }
+  database.sqlite.close();
+  database.sqlite = new Database(snapshot);
+  reply(response, 200, { success: true, result: {} });
+};
 
 const listPath = `/accounts/${accountId}/d1/database`;
 
@@ -117,22 +150,36 @@ const handleRequest = async (
     return;
   }
 
-  const id = url.pathname.slice(listPath.length + 1, -"/query".length);
+  const [id, ...route] = url.pathname.slice(listPath.length + 1).split("/");
   const database = databases.find(({ uuid }) => uuid === id);
-  if (request.method !== "POST" || database === undefined) {
+  const path = `${request.method} ${route.join("/")}`;
+  if (database === undefined) {
     fail(response, 404, "No route for the URI");
-    return;
+  } else if (path === "POST query") {
+    await queryDatabase(request, response, database.sqlite);
+  } else if (path === "GET time_travel/bookmark") {
+    travelInTime(response, database, "bookmark", url);
+  } else if (path === "POST time_travel/restore") {
+    travelInTime(response, database, "restore", url);
+  } else {
+    fail(response, 404, "No route for the URI");
   }
-
-  await queryDatabase(request, response, database.sqlite);
 };
 
 // D1's REST API on SQLite, as far as migrate.js calls it.
 // Decoys have names containing the real ones, so a lookup must match exactly.
 export const startD1RestServer = async (names: readonly string[]) => {
   const decoys = names.map((name) => `${name}-old`);
-  const databases = [...decoys, ...names].map((name) => {
-    return { uuid: randomUUID(), name, sqlite: new Database(":memory:") };
+  const databases = [...decoys, ...names].map((name): FakeDatabase => {
+    const sqlite = new Database(":memory:");
+    const snapshots = new Map<string, Buffer>();
+    return {
+      uuid: randomUUID(),
+      name,
+      sqlite,
+      snapshots,
+      isRestoreBroken: false,
+    };
   });
 
   const server = createServer((request, response) => {
@@ -150,11 +197,15 @@ export const startD1RestServer = async (names: readonly string[]) => {
     CLOUDFLARE_ACCOUNT_ID: accountId,
     CLOUDFLARE_API_TOKEN: apiToken,
   };
-  const getSqlite = (name: string) => {
+  const findDatabase = (name: string) => {
     const database = databases.find((entry) => entry.name === name);
     if (database === undefined) throw new Error(`no database ${name}`);
 
-    return database.sqlite;
+    return database;
+  };
+  const getSqlite = (name: string) => findDatabase(name).sqlite;
+  const breakRestore = (name: string) => {
+    findDatabase(name).isRestoreBroken = true;
   };
   const close = async () => {
     await new Promise((resolve) => {
@@ -162,5 +213,5 @@ export const startD1RestServer = async (names: readonly string[]) => {
     });
     for (const { sqlite } of databases) sqlite.close();
   };
-  return { env, getSqlite, close };
+  return { env, getSqlite, breakRestore, close };
 };

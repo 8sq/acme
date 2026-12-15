@@ -184,3 +184,14 @@ export const getDbKind = <Schema>(db: Kysely<Schema>) => {
 
   return kind;
 };
+
+// SQLite and Postgres roll back their transaction instead.
+export const createRestorePoint = (
+  _name: string,
+): Promise<{
+  bookmark: string;
+  command: string;
+  restore: () => Promise<void>;
+} | null> => {
+  return Promise.resolve(null);
+};

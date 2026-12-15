@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { type Generated, Kysely, sql } from "kysely";
 import { D1Dialect, batch } from "kysely-cloudflare";
 import { afterEach, describe, expect, inject, it, vi } from "vitest";
-import { createD1RestDatabase } from "./d1-rest.ts";
+import { createD1RestDatabase } from "./d1-rest-client.ts";
 
 declare module "vitest" {
   export interface ProvidedContext {
@@ -167,7 +167,7 @@ describe("createD1RestDatabase", () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new TypeError("reset"));
     const statement = createD1RestDatabase(config).prepare("select 1");
     await expect(statement.all()).rejects.toThrow(
-      "D1 sent no answer, so the query may have run",
+      "D1 sent no answer, so the request may have run",
     );
   });
 });

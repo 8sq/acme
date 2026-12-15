@@ -1,5 +1,32 @@
-import { compareMigrationNames, getMigrationMajor } from "@acme/shared/rules";
+import {
+  compareMigrationNames,
+  getMigrationMajor,
+  getMigrationSequence,
+} from "@acme/shared/rules";
 import type { Migrations } from "./migrate.server.ts";
+
+// The index of the last migration to keep applied, -1 for none.
+export const getTargetIndex = (names: readonly string[], target: string) => {
+  if (target === "none") {
+    return -1;
+  }
+
+  if (/^\d+$/u.test(target)) {
+    const major = Number(target);
+    return names.findLastIndex((name) => getMigrationMajor(name) === major);
+  }
+
+  const version = /^(\d+)_(\d+)$/u.exec(target);
+  if (version === null) {
+    return names.indexOf(target);
+  }
+
+  const [major, sequence] = version.slice(1).map(Number);
+  return names.findIndex((name) => {
+    const isMajor = getMigrationMajor(name) === major;
+    return isMajor && getMigrationSequence(name) === sequence;
+  });
+};
 
 // Only a build of the later major has the code to revert its migrations.
 const checkLaterMajors = (

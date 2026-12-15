@@ -422,6 +422,23 @@ describe("migrate.js on D1, copied out of a workerd build", () => {
       .toSorted();
   };
 
+  // Bookmarks are random: each line shows `<bookmark>` in their place.
+  const getOutputLines = (run: { stdout: string }) => {
+    const lines = run.stdout.trim().split("\n");
+    return lines.map((line) =>
+      line.replace(/\b\d{8}-[\da-f-]{50}\b/u, "<bookmark>"),
+    );
+  };
+
+  const failAudit = () => {
+    server.getSqlite("fixture-audit").exec("create table entry (id integer)");
+  };
+
+  const getLockHolder = (name: string) => {
+    const query = "select holder from acme_migration_lock";
+    return server.getSqlite(name).prepare(query).get();
+  };
+
   afterEach(async () => {
     await server.close();
   });
@@ -431,10 +448,12 @@ describe("migrate.js on D1, copied out of a workerd build", () => {
     const run = await runD1Migrate(server.env);
 
     expect(run).toMatchObject({ code: 0, stderr: "" });
-    expect(run.stdout.trim().split("\n")).toEqual([
+    expect(getOutputLines(run)).toEqual([
+      "default: restore point <bookmark>",
       "default: applying 00_0001_create_widget... done!",
       "default: applying 00_0002_create_gadget... done!",
       "default: applying 01_0001_create_gizmo... done!",
+      "audit: restore point <bookmark>",
       "audit: applying 00_0001_create_entry... done!",
       "default: persisted",
       "audit: persisted",
@@ -454,6 +473,57 @@ describe("migrate.js on D1, copied out of a workerd build", () => {
     ]);
     expect(revert).toMatchObject({ code: 0, stderr: "" });
     expect(getD1Tables("fixture-default")).toEqual(["widget"]);
+  });
+
+  it("exits 1 at a failing database, printing how to restore each", async () => {
+    server = await startD1RestServer(databaseNames);
+    failAudit();
+    const run = await runD1Migrate(server.env);
+
+    expect(run.code).toBe(1);
+    expect(getOutputLines(run).slice(4)).toEqual([
+      "audit: restore point <bookmark>",
+      "audit: applying 00_0001_create_entry... failed!",
+      "default: persisted",
+      "default: to undo, run: wrangler d1 time-travel restore fixture-default --bookmark=<bookmark>",
+      "audit: persisted",
+      "audit: to undo, run: wrangler d1 time-travel restore fixture-audit --bookmark=<bookmark>",
+    ]);
+    expect(getD1Tables("fixture-default")).toEqual([
+      "gadget",
+      "gizmo",
+      "widget",
+    ]);
+  });
+
+  it("restores every database with --d1-restore-on-failure", async () => {
+    server = await startD1RestServer(databaseNames);
+    failAudit();
+    const run = await runD1Migrate(server.env, ["--d1-restore-on-failure"]);
+
+    expect(run.code).toBe(1);
+    expect(getOutputLines(run).slice(-2)).toEqual([
+      "default: rolled back",
+      "audit: rolled back",
+    ]);
+    expect(getD1Tables("fixture-default")).toEqual([]);
+    expect(getD1Tables("fixture-audit")).toEqual(["entry"]);
+    expect(getLockHolder("fixture-default")).toEqual({ holder: null });
+    expect(getLockHolder("fixture-audit")).toEqual({ holder: null });
+  });
+
+  it("prints how to restore a database whose restore failed", async () => {
+    server = await startD1RestServer(databaseNames);
+    failAudit();
+    server.breakRestore("fixture-default");
+    const run = await runD1Migrate(server.env, ["--d1-restore-on-failure"]);
+
+    expect(run.code).toBe(1);
+    expect(getOutputLines(run).slice(-3)).toEqual([
+      "default: persisted",
+      "default: restore failed (D1 answered 400: 7500: Invalid property: bookmark); to undo, run: wrangler d1 time-travel restore fixture-default --bookmark=<bookmark>",
+      "audit: rolled back",
+    ]);
   });
 
   it.each([

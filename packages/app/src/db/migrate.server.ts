@@ -39,6 +39,7 @@ export type Migrations = Record<
  * Steps inside a transaction are only kept once `persisted` follows.
  * `skipped` means a newer build ran first: `notInBuild` lists its migrations.
  * `lockTakenOver` means a D1 run stopped holding the lock, at `stoppedStep`.
+ * `restoreCommand` undoes a failed run's D1 changes that stayed applied.
  */
 export type MigrationEvent =
   | {
@@ -50,6 +51,13 @@ export type MigrationEvent =
     }
   | { type: "persisted" | "rolledBack"; database: string }
   | { type: "skipped"; database: string; notInBuild: readonly string[] }
+  | { type: "restorePoint"; database: string; bookmark: string }
+  | {
+      type: "restoreCommand";
+      database: string;
+      command: string;
+      reason?: string;
+    }
   | {
       type: "lockTakenOver";
       database: string;
@@ -68,18 +76,22 @@ const checkDowns = (database: string, migrations: Migrations) => {
   }
 };
 
-const usage = "usage: migrate.js [<target>] [--db <name>] [--no-color]";
+const usage =
+  "usage: migrate.js [<target>] [--db <name>] [--d1-restore-on-failure] [--no-color]";
 
 // workerd, where the D1 tests run, has no `parseArgs` from node:util.
 const parseMigrateArgs = (args: readonly string[]) => {
   const positionals: string[] = [];
   let database: string | undefined;
+  let restoreOnFailure = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? "";
     if (arg === "--db" && database === undefined) {
       database = args[index + 1];
       index += 1;
       if (database === undefined) throw new Error(usage);
+    } else if (arg === "--d1-restore-on-failure" && !restoreOnFailure) {
+      restoreOnFailure = true;
     } else if (arg.startsWith("-") || positionals.length > 0) {
       throw new Error(usage);
     } else {
@@ -91,24 +103,25 @@ const parseMigrateArgs = (args: readonly string[]) => {
   if (target !== undefined && database === undefined) {
     throw new Error("a target needs --db <name>: names are per database");
   }
-  return { target, database };
+  return { target, database, restoreOnFailure };
 };
 
 /**
  * Migrates each database in `@acme/vite`'s order, to its latest or `target`.
  *
  * A failure rolls back every database.
- * On D1, which has no transactions, steps already run stay applied.
+ * On D1, which has no transactions, steps already run stay applied, unless
+ * `--d1-restore-on-failure` restores their Time Travel bookmark.
  *
- * @param args `[<target>] [--db <name>]`. A target is a name, `XX_YYYY`,
- * `XX` or `none`.
+ * @param args `[<target>] [--db <name>] [--d1-restore-on-failure]`. A target
+ * is a name, `XX_YYYY`, `XX` or `none`.
  */
 export const migrate = async (
   migrationsByDatabase: Record<string, Migrations>,
   args: readonly string[],
   onProgress: (event: MigrationEvent) => void = () => undefined,
 ) => {
-  const { target, database } = parseMigrateArgs(args);
+  const { target, database, restoreOnFailure } = parseMigrateArgs(args);
   const givenNames = [database, ...Object.keys(migrationsByDatabase)];
   const unknownNames = givenNames.filter(
     (name) => name !== undefined && !__ACME_DATABASES__.includes(name),
@@ -125,7 +138,8 @@ export const migrate = async (
   }
 
   const databases = database === undefined ? __ACME_DATABASES__ : [database];
-  await migrateDatabases(migrationsByDatabase, databases, target, onProgress);
+  const options = { target, restoreOnFailure };
+  await migrateDatabases(migrationsByDatabase, databases, options, onProgress);
 };
 
 const colorCodes = { green: 32, red: 31 };
@@ -144,25 +158,37 @@ const hasColors = (args: readonly string[]) => {
   return process.stdout.isTTY && process.stdout.hasColors();
 };
 
+// The events printed as one uncolored line.
+const getNotice = (event: MigrationEvent) => {
+  if (event.type === "skipped") {
+    return `skipped, a newer build applied ${event.notInBuild.join(", ")}`;
+  }
+  if (event.type === "restorePoint") {
+    return `restore point ${event.bookmark}`;
+  }
+  if (event.type === "restoreCommand") {
+    const { reason, command } = event;
+    const failure = reason === undefined ? "" : `restore failed (${reason}); `;
+    return `${failure}to undo, run: ${command}`;
+  }
+  if (event.type === "lockTakenOver") {
+    const { stoppedStep: step } = event;
+    const verb = step?.direction === "down" ? "reverting" : "applying";
+    const stop = step ? `, which stopped while ${verb} ${step.name}` : "";
+    return `took over the expired lock of a run${stop}`;
+  }
+  return null;
+};
+
 const createProgressWriter = (colors: boolean) => {
   const paint = (color: keyof typeof colorCodes, text: string) => {
     return colors ? `\u001B[${colorCodes[color]}m${text}\u001B[39m` : text;
   };
 
   return (event: MigrationEvent) => {
-    if (event.type === "skipped") {
-      const list = event.notInBuild.join(", ");
-      console.log(`${event.database}: skipped, a newer build applied ${list}`);
-      return;
-    }
-
-    if (event.type === "lockTakenOver") {
-      const { stoppedStep: step } = event;
-      const verb = step?.direction === "down" ? "reverting" : "applying";
-      const stop = step ? `, which stopped while ${verb} ${step.name}` : "";
-      console.log(
-        `${event.database}: took over the expired lock of a run${stop}`,
-      );
+    const notice = getNotice(event);
+    if (notice !== null) {
+      console.log(`${event.database}: ${notice}`);
       return;
     }
 
