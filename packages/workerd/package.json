@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./db": "./src/db.ts",
-    "./worker": "./src/worker.ts"
+    "./worker": "./src/worker.ts",
+    "./d1-rest": "./src/d1-rest.ts"
   },
   "scripts": {
     "test": "vitest run"
