@@ -61,12 +61,20 @@ const uncommittableMigration: Migrations[string] = {
   down: () => Promise.resolve(),
 };
 
-const laterMajorRefusal =
-  "applied 02_0001_later is past this build's major 01; roll back with that later build: node build/server/migrate.js 01 --db default";
+const script = isD1 ? "build/migrate.js" : "build/server/migrate.js";
+const laterMajorRefusal = `applied 02_0001_later is past this build's major 01; roll back with that later build: node ${script} 01 --db default`;
 const notInBuildRefusal =
   "applied 01_0002_newer is not in this build; migrate with a build that has it";
 const lateRefusal =
   "00_0002_gadget is not applied, but the later 01_0001_gizmo is; only a hotfix of an older major runs late";
+
+const createEmptyMigrations = (names: readonly string[]) => {
+  const entries = names.map((name): [string, Migrations[string]] => {
+    const run = () => Promise.resolve();
+    return [name, { up: run, down: run }];
+  });
+  return { default: Object.fromEntries(entries) };
+};
 
 const insertApplied = async (name: string) => {
   const timestamp = new Date().toISOString();
@@ -376,11 +384,13 @@ describe("migrate", () => {
     { args: ["00"], message: "a target needs --db <name>" },
     {
       args: ["00_0003", "--db", "default"],
-      message: 'database "default": unknown target',
+      message:
+        'database "default": unknown target "00_0003": no such migration in this build',
     },
     {
       args: ["02", "--db", "default"],
-      message: 'database "default": unknown target',
+      message:
+        'database "default": unknown target "02": no migrations of major 02 in this build, only 00, 01',
     },
     { args: ["--db", "nope"], message: "not in @acme/vite's databases: nope" },
     { args: ["00", "01"], message: "usage: migrate.js" },
@@ -462,18 +472,66 @@ describe("migrate", () => {
     expect(await getTables("default")).toEqual(["gadget", "gizmo", "widget"]);
   });
 
-  it.each(["01_0002_newer", "00_0003_hotfix"])(
-    "skips a migrated database with a newer build's %s applied",
-    async (name) => {
+  it.each([
+    { name: "01_0002_newer", args: [] },
+    { name: "00_0003_hotfix", args: [] },
+    { name: "00_0003_hotfix", args: ["01"] },
+  ])(
+    "skips a migrated database with a newer build's $name applied, $args",
+    async ({ name, args }) => {
       await migrate(migrations, []);
       await insertApplied(name);
       const events: MigrationEvent[] = [];
-      await migrate(migrations, ["01", "--db", "default"], (event) => {
+      await migrate(migrations, [...args, "--db", "default"], (event) => {
         events.push(event);
       });
 
       const skipped = { database: "default", notInBuild: [name] };
       expect(events).toEqual([{ type: "skipped", ...skipped }]);
+    },
+  );
+
+  it.each([
+    { names: ["00_0001_a"], target: "00_0001_a" },
+    { names: ["00_0001_a"], target: "00" },
+    { names: [], target: "none" },
+  ])(
+    "refuses target $target with a newer migration past it, on $names",
+    async ({ names, target }) => {
+      await migrate(createEmptyMigrations(["00_0001_a", "00_0002_b"]), []);
+      const build = createEmptyMigrations(names);
+      const running = migrate(build, [target, "--db", "default"]);
+
+      await expect(running).rejects.toHaveProperty(
+        "cause.message",
+        expect.stringMatching(/^applied 00_000\d_[ab] is not in this build/u),
+      );
+    },
+  );
+
+  it.each([
+    { names: ["00_0001_a", "01_0001_b"] },
+    { names: ["00_0001_a"] },
+    { names: [] },
+  ])(
+    "prints a rollback command the later build can run, from $names",
+    async ({ names }) => {
+      const laterBuild = createEmptyMigrations([...names, "02_0001_later"]);
+      await migrate(laterBuild, []);
+      const build = createEmptyMigrations(names);
+      const refusal = await migrate(build, []).catch((error: unknown) => error);
+      const { message } = (refusal as Error).cause as Error;
+      const command = new RegExp(`node ${script} (\\S+) --db default`, "u");
+      const target = command.exec(message)?.[1] ?? "no command";
+      await migrate(laterBuild, [target, "--db", "default"]);
+
+      const applied = await sql<{ name: string }>`
+        select name from acme_migration order by name`.execute(
+        getDb("default"),
+      );
+      expect(applied.rows.map(({ name }) => name)).toEqual(names);
+      expect(message.includes("dropping their data")).toBe(names.length === 0);
+      await expect(migrate(build, [])).resolves.toBeUndefined();
     },
   );
 

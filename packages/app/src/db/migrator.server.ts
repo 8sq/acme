@@ -9,7 +9,7 @@ import type {
   Migrations,
 } from "./migrate.server.ts";
 import { setRebuildListener } from "./rebuild-table.server.ts";
-import { getSteps, getTargetIndex } from "./version-check.server.ts";
+import { getSteps, getTargetCount } from "./version-check.server.ts";
 
 const migrationTable = "acme_migration";
 
@@ -52,6 +52,7 @@ interface DatabaseRun {
   database: string;
   migrations: Migrations;
   targetCount: number;
+  hasTarget: boolean;
   transaction?: ControlledTransaction<unknown>;
   d1Lock?: D1Lock;
   restorePoint?: RestorePoint;
@@ -73,7 +74,10 @@ const runSteps = async (
   const applied = rows
     .map(({ name }) => String(name))
     .toSorted(compareMigrationNames);
-  const check = { ...run, appMajor: __ACME_APP_MAJOR__ };
+  // Where the build of each target puts this script.
+  const script =
+    run.d1Lock === undefined ? "build/server/migrate.js" : "build/migrate.js";
+  const check = { ...run, appMajor: __ACME_APP_MAJOR__, script };
   const { steps, notInBuild } = getSteps(check, applied);
   if (notInBuild.length > 0) report({ type: "skipped", database, notInBuild });
   setRebuildListener(db, (tables) => {
@@ -221,18 +225,12 @@ const createDatabaseRun = (
   target: string | undefined,
 ) => {
   const names = Object.keys(migrations).toSorted(compareMigrationNames);
-  const targetIndex =
-    target === undefined ? names.length - 1 : getTargetIndex(names, target);
-  if (target !== undefined && target !== "none" && targetIndex === -1) {
-    const message = `database "${database}": unknown target "${target}"`;
-    throw new Error(message);
-  }
-
-  const targetCount = targetIndex + 1;
+  const targetCount = getTargetCount(database, names, target);
   return {
     database,
     migrations,
     targetCount,
+    hasTarget: target !== undefined,
     hasSteps: false,
     isCommitted: false,
     isRestored: false,

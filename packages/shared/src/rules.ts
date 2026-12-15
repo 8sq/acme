@@ -1,7 +1,10 @@
 // Majors past 99 never start with 0, so each major has one spelling.
 const namePattern = /^(?:\d{2}|[1-9]\d{2,})_\d{4}_[a-z0-9]+(?:_[a-z0-9]+)*$/u;
 
-const getMajorPrefix = (name: string) => {
+/**
+ * The major of a `XX_YYYY_migration_name`, as written.
+ */
+export const getMajorPrefix = (name: string) => {
   return name.slice(0, name.indexOf("_"));
 };
 
