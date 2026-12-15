@@ -25,7 +25,8 @@ export const getDbKind: (db: MigrationDb) => "sqlite" | "postgres" | "d1" =
 /**
  * Migrations by name, `XX_YYYY_migration_name`, each with `up` and `down`.
  *
- * Never rename one that has run: the database stores its name.
+ * Never rename one that has run, nor its entry in `@acme/vite`'s `databases`:
+ * `acme_migration` stores both names.
  * Each must stay correct while older builds of its major keep writing.
  * A `hotfix` of an older major may run after later migrations have.
  */
@@ -114,6 +115,7 @@ const parseMigrateArgs = (args: readonly string[]) => {
  * Migrates each database in `@acme/vite`'s order, to its latest or `target`.
  *
  * A failure rolls back every database.
+ * Two names may share one SQLite or Postgres database, each with its history.
  * On D1, which has no transactions, steps already run stay applied, unless
  * `--d1-restore-on-failure` restores their Time Travel bookmark.
  *

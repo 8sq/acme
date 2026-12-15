@@ -9,36 +9,13 @@ import type {
   Migrations,
 } from "./migrate.server.ts";
 import { setRebuildListener } from "./rebuild-table.server.ts";
+import {
+  createMigrationTable,
+  readApplied,
+  recordStep,
+} from "./migration-table.server.ts";
+import { findSharedDatabases } from "./shared-database.server.ts";
 import { getSteps, getTargetCount } from "./version-check.server.ts";
-
-const migrationTable = "acme_migration";
-
-// Postgres can throw on `if not exists` while another run creates the table.
-const createTable = async (
-  db: MigrationDb,
-  table: string,
-  create: () => Promise<unknown>,
-) => {
-  try {
-    await create();
-  } catch (error) {
-    const tables = await db.introspection.getTables();
-    if (!tables.some(({ name }) => name === table)) throw error;
-  }
-};
-
-const createMigrationTable = async (db: MigrationDb) => {
-  await createTable(db, migrationTable, () => {
-    return db.schema
-      .createTable(migrationTable)
-      .ifNotExists()
-      .addColumn("name", "varchar(255)", (column) => {
-        return column.notNull().primaryKey();
-      })
-      .addColumn("timestamp", "varchar(255)", (column) => column.notNull())
-      .execute();
-  });
-};
 
 type Report = (event: MigrationEvent) => void;
 // D1 records the step in its lock row, for a run that takes over.
@@ -70,10 +47,7 @@ const runSteps = async (
   markStep: MarkStep = () => Promise.resolve(),
 ) => {
   const { database, migrations } = run;
-  const rows = await db.selectFrom(migrationTable).select("name").execute();
-  const applied = rows
-    .map(({ name }) => String(name))
-    .toSorted(compareMigrationNames);
+  const applied = await readApplied(db, database);
   // Where the build of each target puts this script.
   const script =
     run.d1Lock === undefined ? "build/server/migrate.js" : "build/migrate.js";
@@ -94,13 +68,8 @@ const runSteps = async (
     try {
       // oxlint-disable-next-line no-await-in-loop -- migrations run in order
       await migrations[name]?.[direction](db);
-      const timestamp = new Date().toISOString();
-      const record =
-        direction === "up"
-          ? db.insertInto(migrationTable).values({ name, timestamp })
-          : db.deleteFrom(migrationTable).where("name", "=", name);
       // oxlint-disable-next-line no-await-in-loop -- migrations run in order
-      await record.execute();
+      await recordStep(db, database, { name, direction });
     } catch (error) {
       report({ ...step, status: "failed" });
       throw error;
@@ -143,7 +112,19 @@ const runD1 = async (db: MigrationDb, run: DatabaseRun, report: Report) => {
   run.isCommitted = true;
 };
 
-const migrateUncommitted = async (run: DatabaseRun, report: Report) => {
+// `host` is the earlier run on the same database, if any. Both then share its
+// transaction: a second one would wait for the first's locks forever.
+const migrateUncommitted = async (
+  run: DatabaseRun,
+  host: DatabaseRun | undefined,
+  report: Report,
+) => {
+  if (host?.transaction !== undefined) {
+    run.transaction = host.transaction;
+    await runSteps(host.transaction, run, report);
+    return;
+  }
+
   const db = getDb(run.database);
   await createMigrationTable(db);
   if (!db.getExecutor().adapter.supportsTransactionalDdl) {
@@ -158,11 +139,24 @@ const migrateUncommitted = async (run: DatabaseRun, report: Report) => {
   await runSteps(transaction, run, report);
 };
 
+// Commits every run on the same database: they share the transaction.
+const commit = async (
+  { transaction }: DatabaseRun,
+  databaseRuns: readonly DatabaseRun[],
+) => {
+  await transaction?.commit().execute();
+  for (const run of databaseRuns) {
+    if (run.transaction === transaction) run.isCommitted = true;
+  }
+};
+
 // A failed rollback still hands its connection back to the pool.
 // Its transaction then ends when the pool closes on exit.
 const rollBack = async (databaseRuns: readonly DatabaseRun[]) => {
-  for (const { transaction, isCommitted } of databaseRuns) {
-    if (transaction === undefined || isCommitted) continue;
+  const uncommitted = databaseRuns.filter(({ isCommitted }) => !isCommitted);
+  const transactions = uncommitted.map(({ transaction }) => transaction);
+  for (const transaction of new Set(transactions)) {
+    if (transaction === undefined) continue;
 
     // oxlint-disable-next-line no-await-in-loop -- one database at a time
     await transaction
@@ -249,21 +243,25 @@ export const migrateDatabases = async (
     return createDatabaseRun(database, migrations, target);
   });
 
+  const hostNames = await findSharedDatabases(databases);
   let activeRun: DatabaseRun | undefined;
   let isCommitting = false;
   let hasFailed = false;
   try {
     for (const run of databaseRuns) {
       activeRun = run;
+      const hostName = hostNames.get(run.database);
+      const host = databaseRuns.find(({ database }) => database === hostName);
       // oxlint-disable-next-line no-await-in-loop -- one database at a time
-      await migrateUncommitted(run, report);
+      await migrateUncommitted(run, host, report);
     }
     isCommitting = true;
     for (const run of databaseRuns) {
+      if (run.isCommitted) continue;
+
       activeRun = run;
       // oxlint-disable-next-line no-await-in-loop -- one database at a time
-      await run.transaction?.commit().execute();
-      run.isCommitted = true;
+      await commit(run, databaseRuns);
     }
   } catch (error) {
     hasFailed = true;

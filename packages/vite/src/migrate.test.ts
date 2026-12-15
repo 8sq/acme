@@ -123,7 +123,7 @@ const getTables = async (url: string) => {
 const startOtherRun = async (url: string) => {
   const statements = [
     "create table widget (id integer primary key)",
-    "insert into acme_migration (name, timestamp) values ('00_0001_create_widget', '2026-10-29T00:00:00.000Z')",
+    "insert into acme_migration (database, name, timestamp) values ('default', '00_0001_create_widget', '2026-10-29T00:00:00.000Z')",
   ];
   if (url.startsWith("sqlite:")) {
     const database = new Database(url.slice("sqlite:".length));
@@ -282,7 +282,7 @@ describe.each(backends)("migrate.js on $name", ({ createEnv }) => {
     },
   ])("exits $code with $name applied", async ({ name, code, output }) => {
     await runMigrate(env, ["--db", "default"]);
-    const insert = `insert into acme_migration (name, timestamp) values ('${name}', '')`;
+    const insert = `insert into acme_migration (database, name, timestamp) values ('default', '${name}', '')`;
     await runStatement(env.DEFAULT_DATABASE_URL, insert);
     const run = await runMigrate(env, ["--db", "default"]);
 
@@ -316,6 +316,83 @@ describe.each(backends)("migrate.js on $name", ({ createEnv }) => {
     expect(widgetLines).toEqual([
       "default: applying 00_0001_create_widget... done!",
     ]);
+  });
+});
+
+describe.each(backends)(
+  "migrate.js on $name with two names on one database",
+  ({ createEnv }) => {
+    it("keeps a history per name, after a merge too", async () => {
+      const separate = await createEnv();
+      const url = separate.DEFAULT_DATABASE_URL;
+      const shared = { ...separate, AUDIT_DATABASE_URL: url };
+      await runMigrate(separate, ["--db", "default"]);
+      // The merge: audit's tables and history, copied into default's database.
+      await runStatement(url, "create table entry (id integer primary key)");
+      await runStatement(
+        url,
+        "insert into acme_migration (database, name, timestamp) values ('audit', '00_0001_create_entry', '')",
+      );
+
+      expect(await runMigrate(shared)).toEqual({
+        code: 0,
+        stdout: "",
+        stderr: "",
+      });
+      const revert = await runMigrate(shared, ["none", "--db", "audit"]);
+      expect(revert).toMatchObject({ code: 0, stderr: "" });
+      expect(await getTables(url)).toEqual(["gadget", "gizmo", "widget"]);
+    });
+
+    it("migrates both, or rolls both back", async () => {
+      const separate = await createEnv();
+      const url = separate.DEFAULT_DATABASE_URL;
+      const shared = { ...separate, AUDIT_DATABASE_URL: url };
+      await runStatement(url, "create table entry (id integer)");
+      const failed = await runMigrate(shared);
+      expect(failed.code).toBe(1);
+      expect(failed.stdout).toContain(
+        "failed!\ndefault: rolled back\naudit: rolled back\n",
+      );
+      expect(await getTables(url)).toEqual(["entry"]);
+
+      await runStatement(url, "drop table entry");
+      const run = await runMigrate(shared);
+      expect(run).toMatchObject({ code: 0, stderr: "" });
+      expect(run.stdout).toContain("default: persisted\naudit: persisted\n");
+      expect(await getTables(url)).toEqual([
+        "entry",
+        "gadget",
+        "gizmo",
+        "widget",
+      ]);
+    });
+  },
+);
+
+describe.runIf(postgresUrl)("migrate.js on one Postgres database", () => {
+  it("refuses names with different schemas, with nothing run", async () => {
+    const { DEFAULT_DATABASE_URL: url } = await createPostgresEnv();
+    await runStatement(url, "create schema audit");
+    const auditUrl = `${url}?options=-c%20search_path%3Daudit`;
+    const env = { DEFAULT_DATABASE_URL: url, AUDIT_DATABASE_URL: auditUrl };
+    const run = await runMigrate(env);
+
+    expect(run).toMatchObject({ code: 1, stdout: "" });
+    expect(run.stderr).toContain(
+      'database "audit": not migrated\n  shares a Postgres database with "default", but not its user and schemas',
+    );
+    expect(run.stderr).toContain("schemas {audit}");
+    expect(await getTables(url)).toEqual([]);
+  });
+
+  it("shares one database through differently spelled URLs", async () => {
+    const { DEFAULT_DATABASE_URL: url } = await createPostgresEnv();
+    const auditUrl = `${url}?application_name=audit`;
+    const env = { DEFAULT_DATABASE_URL: url, AUDIT_DATABASE_URL: auditUrl };
+    const run = await runMigrate(env);
+
+    expect(run).toMatchObject({ code: 0, stderr: "" });
   });
 });
 

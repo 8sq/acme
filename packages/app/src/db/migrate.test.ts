@@ -78,7 +78,7 @@ const createEmptyMigrations = (names: readonly string[]) => {
 
 const insertApplied = async (name: string) => {
   const timestamp = new Date().toISOString();
-  const insert = sql`insert into acme_migration (name, timestamp) values (${name}, ${timestamp})`;
+  const insert = sql`insert into acme_migration (database, name, timestamp) values ('default', ${name}, ${timestamp})`;
   await insert.execute(getDb("default"));
 };
 
