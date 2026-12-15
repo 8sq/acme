@@ -168,17 +168,15 @@ const rollBack = async (databaseRuns: readonly DatabaseRun[]) => {
   }
 };
 
-// Only while its lock is held: once lost, another run may be migrating.
+// Only while its lock is held: a restore would erase another run's changes.
 const restoreD1 = async (databaseRuns: readonly DatabaseRun[]) => {
   for (const run of databaseRuns) {
     const { restorePoint, d1Lock } = run;
     if (restorePoint === undefined || !run.hasSteps) continue;
 
-    if (d1Lock?.isHeld() !== true) {
-      run.restoreError = new Error("lost the migration lock");
-      continue;
-    }
     try {
+      // oxlint-disable-next-line no-await-in-loop -- one database at a time
+      await d1Lock?.confirmHeld();
       // oxlint-disable-next-line no-await-in-loop -- one database at a time
       await restorePoint.restore();
       run.isRestored = true;

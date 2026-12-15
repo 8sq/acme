@@ -5,6 +5,7 @@ import { checkMigrationNames } from "@acme/shared/rules";
 import { migrateDatabases } from "./migrator.server.ts";
 
 export { Kysely, sql } from "kysely";
+export { batch, type BatchResults, readAll } from "./batch.server.ts";
 export { rebuildTable, type TableRebuild } from "./rebuild-table.server.ts";
 
 /**

@@ -512,6 +512,47 @@ describe("migrate.js on D1, copied out of a workerd build", () => {
     expect(getLockHolder("fixture-audit")).toEqual({ holder: null });
   });
 
+  it("restores nothing once another run took the lock unseen", async () => {
+    server = await startD1RestServer(databaseNames);
+    await runD1Migrate(server.env, ["none", "--db", "default"]);
+    failAudit();
+    // Takes over as our last step ends, before any renewal can notice.
+    server.getSqlite("fixture-default").exec(`
+      create table other_run (id integer);
+      create trigger take_over after update on acme_migration_lock
+      when new.running_name is null and old.running_name = '01_0001_create_gizmo'
+      begin
+        update acme_migration_lock set holder = 'other-run';
+        insert into other_run values (1);
+      end`);
+    const run = await runD1Migrate(server.env, ["--d1-restore-on-failure"]);
+
+    expect(run.code).toBe(1);
+    expect(getOutputLines(run).slice(-3)).toEqual([
+      "default: persisted",
+      "default: restore failed (lost the migration lock: another run took it); to undo, run: wrangler d1 time-travel restore fixture-default --bookmark=<bookmark>",
+      "audit: rolled back",
+    ]);
+    const otherRun = server.getSqlite("fixture-default");
+    expect(otherRun.prepare("select id from other_run").all()).toEqual([
+      { id: 1 },
+    ]);
+    expect(getLockHolder("fixture-default")).toEqual({ holder: "other-run" });
+  });
+
+  it("restores nothing when D1 does not confirm the lock", async () => {
+    server = await startD1RestServer(databaseNames);
+    server.muteAfter("fixture-default", 'create table "gizmo"');
+    const run = await runD1Migrate(server.env, ["--d1-restore-on-failure"]);
+
+    expect(run.code).toBe(1);
+    expect(getOutputLines(run).slice(-2)).toEqual([
+      "default: persisted",
+      "default: restore failed (could not confirm the migration lock); to undo, run: wrangler d1 time-travel restore fixture-default --bookmark=<bookmark>",
+    ]);
+    expect(getD1Tables("fixture-default")).toContain("gizmo");
+  });
+
   it("prints how to restore a database whose restore failed", async () => {
     server = await startD1RestServer(databaseNames);
     failAudit();

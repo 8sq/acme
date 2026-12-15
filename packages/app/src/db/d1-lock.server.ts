@@ -99,7 +99,11 @@ const extendLease = async (
   const running =
     step === undefined
       ? {}
-      : { running_name: step?.name, running_direction: step?.direction };
+      : {
+          // Kysely leaves `undefined` columns unchanged.
+          running_name: step?.name ?? null,
+          running_direction: step?.direction ?? null,
+        };
   const result = await db
     .updateTable(lockTable)
     .set({ expires_at: sql`unixepoch() + ${leaseSeconds}`, ...running })
@@ -123,35 +127,49 @@ const clearLock = async (db: MigrationDb, holder: string) => {
     .execute();
 };
 
+const startRenewing = (
+  database: string,
+  holder: string,
+  { leaseSeconds, renewalMs }: LeaseTiming,
+  onLost: () => void,
+) => {
+  // Its own database: the run's queries would hold renewals back.
+  const db = getDb(database);
+  let renewal = Promise.resolve();
+  // A failed renewal is retried on the next tick.
+  const renew = () => {
+    renewal = extendLease(db, holder, leaseSeconds)
+      .then((isHeld) => {
+        if (!isHeld) onLost();
+      })
+      .catch(() => undefined);
+  };
+  const timer = setInterval(renew, renewalMs);
+  return async () => {
+    clearInterval(timer);
+    await renewal;
+  };
+};
+
 // A lease renewed until release(), so a killed run holds it only briefly.
 export const acquireD1Lock = async (
   db: MigrationDb,
   database: string,
   timing = defaultTiming,
 ) => {
-  const { leaseSeconds, renewalMs } = timing;
+  const { leaseSeconds } = timing;
   await createLockTable(db);
   const holder = crypto.randomUUID();
   const { isTakeover, stoppedStep } = await takeLock(db, holder, leaseSeconds);
 
   let isLost = false;
-  // Its own database: the run's queries would hold renewals back.
-  const renewalDb = getDb(database);
-  let renewal = Promise.resolve();
-  // A failed renewal is retried on the next tick; markStep() reports a loss.
-  const renew = () => {
-    renewal = extendLease(renewalDb, holder, leaseSeconds)
-      .then((isHeld) => {
-        isLost ||= !isHeld;
-      })
-      .catch(() => undefined);
-  };
-  const timer = setInterval(renew, renewalMs);
+  const stopRenewing = startRenewing(database, holder, timing, () => {
+    isLost = true;
+  });
 
   const checkHeld = () => {
     if (isLost) {
-      const message = `lost the migration lock: unrenewed for over ${leaseSeconds} seconds, another run took it`;
-      throw new Error(message);
+      throw new Error("lost the migration lock: another run took it");
     }
   };
 
@@ -164,11 +182,20 @@ export const acquireD1Lock = async (
 
   // A failed release never masks the run's outcome: the lease expires anyway.
   const release = async () => {
-    clearInterval(timer);
-    await renewal;
+    await stopRenewing();
     await clearLock(db, holder).catch(() => undefined);
   };
 
-  const isHeld = () => !isLost;
-  return { isTakeover, stoppedStep, markStep, isHeld, release };
+  // Asks D1: another run may have taken over since the last renewal.
+  const confirmHeld = async () => {
+    try {
+      isLost ||= !(await extendLease(db, holder, leaseSeconds));
+    } catch (error) {
+      const message = "could not confirm the migration lock";
+      throw new Error(message, { cause: error });
+    }
+    checkHeld();
+  };
+
+  return { isTakeover, stoppedStep, markStep, confirmHeld, release };
 };

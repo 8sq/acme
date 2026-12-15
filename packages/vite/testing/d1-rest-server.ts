@@ -64,6 +64,8 @@ interface FakeDatabase {
   sqlite: Database.Database;
   snapshots: Map<string, Buffer>;
   isRestoreBroken: boolean;
+  lastAnswered?: string;
+  isMuted: boolean;
 }
 
 // Same 59-character shape as D1's, which its restore checks.
@@ -118,14 +120,24 @@ const listDatabases = (
 const queryDatabase = async (
   request: IncomingMessage,
   response: ServerResponse,
-  sqlite: Database.Database,
+  database: FakeDatabase,
 ) => {
+  const { sqlite } = database;
   const body = (await readBody(request)) as {
     sql: string;
     batch?: { sql: string }[];
   };
+  if (database.isMuted) {
+    request.socket.destroy();
+    return;
+  }
+
   try {
     const queries = body.batch ?? [body];
+    const { lastAnswered } = database;
+    database.isMuted =
+      lastAnswered !== undefined &&
+      queries.some((query) => query.sql.includes(lastAnswered));
     const runAll = () => queries.map((query) => runQuery(sqlite, query));
     const result = sqlite.transaction(runAll)();
     reply(response, 200, { success: true, errors: [], result });
@@ -156,7 +168,7 @@ const handleRequest = async (
   if (database === undefined) {
     fail(response, 404, "No route for the URI");
   } else if (path === "POST query") {
-    await queryDatabase(request, response, database.sqlite);
+    await queryDatabase(request, response, database);
   } else if (path === "GET time_travel/bookmark") {
     travelInTime(response, database, "bookmark", url);
   } else if (path === "POST time_travel/restore") {
@@ -166,21 +178,22 @@ const handleRequest = async (
   }
 };
 
+const createDatabase = (name: string): FakeDatabase => {
+  return {
+    uuid: randomUUID(),
+    name,
+    sqlite: new Database(":memory:"),
+    snapshots: new Map(),
+    isRestoreBroken: false,
+    isMuted: false,
+  };
+};
+
 // D1's REST API on SQLite, as far as migrate.js calls it.
 // Decoys have names containing the real ones, so a lookup must match exactly.
 export const startD1RestServer = async (names: readonly string[]) => {
   const decoys = names.map((name) => `${name}-old`);
-  const databases = [...decoys, ...names].map((name): FakeDatabase => {
-    const sqlite = new Database(":memory:");
-    const snapshots = new Map<string, Buffer>();
-    return {
-      uuid: randomUUID(),
-      name,
-      sqlite,
-      snapshots,
-      isRestoreBroken: false,
-    };
-  });
+  const databases = [...decoys, ...names].map((name) => createDatabase(name));
 
   const server = createServer((request, response) => {
     handleRequest(request, response, databases).catch((error: unknown) => {
@@ -207,11 +220,15 @@ export const startD1RestServer = async (names: readonly string[]) => {
   const breakRestore = (name: string) => {
     findDatabase(name).isRestoreBroken = true;
   };
+  // Queries after the one containing `lastAnswered` lose their connection.
+  const muteAfter = (name: string, lastAnswered: string) => {
+    findDatabase(name).lastAnswered = lastAnswered;
+  };
   const close = async () => {
     await new Promise((resolve) => {
       server.close(resolve);
     });
     for (const { sqlite } of databases) sqlite.close();
   };
-  return { env, getSqlite, breakRestore, close };
+  return { env, getSqlite, breakRestore, muteAfter, close };
 };

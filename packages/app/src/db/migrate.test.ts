@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, inject, it } from "vitest";
 import { getDb } from "#runtime/db";
 import {
+  batch,
   getDbKind,
   type MigrationDb,
   type MigrationEvent,
   type Migrations,
   migrate,
+  readAll,
   sql,
 } from "./migrate.server.ts";
 import { acquireD1Lock } from "./d1-lock.server.ts";
@@ -584,7 +586,7 @@ describe("migrate", () => {
 
     const step = { name: "00_0001_widget", direction: "up" } as const;
     await expect(lock.markStep(step)).rejects.toThrow(
-      "lost the migration lock: unrenewed for over 60 seconds",
+      "lost the migration lock: another run took it",
     );
     await lock.release();
   });
@@ -698,5 +700,26 @@ describe("migration exports", () => {
 
     expect(kinds).toEqual([database]);
     expect(await getTables("default")).toEqual(["widget"]);
+  });
+
+  it("runs batch() and readAll() inside a migration", async () => {
+    const outcomes: unknown[] = [];
+    const up = async (db: MigrationDb) => {
+      await createTableMigration("widget").up(db);
+      const insert = (id: number) => {
+        return sql`insert into widget (id) values (${id})`.compile(db);
+      };
+      await batch(db, [insert(1), insert(2)]);
+      // The repeated id fails the batch, so 3 must not stay.
+      const failing = batch(db, [insert(3), insert(1)]);
+      outcomes.push(await failing.catch(() => "failed"));
+      const select = db.selectFrom("widget").select("id").orderBy("id");
+      const [{ rows }] = await readAll(db, [select.compile()]);
+      outcomes.push(rows);
+    };
+    const down = () => Promise.resolve();
+    await migrate({ default: { "00_0001_widget": { up, down } } }, []);
+
+    expect(outcomes).toEqual(["failed", [{ id: 1 }, { id: 2 }]]);
   });
 });

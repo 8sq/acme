@@ -1,4 +1,4 @@
-import { type MigrationDb, sql } from "@acme/app/migrate";
+import { batch, type MigrationDb, readAll, sql } from "@acme/app/migrate";
 
 export const up = async (db: MigrationDb) => {
   await sql`create table player (id integer primary key, name text)`.execute(
@@ -11,8 +11,13 @@ export const up = async (db: MigrationDb) => {
   await sql`create trigger game_added after insert on game begin update player set name = 'played' where id = new.player_id; end`.execute(
     db,
   );
-  await sql`insert into player values (1, 'a'), (2, null)`.execute(db);
-  await sql`insert into game values (10, 1)`.execute(db);
+  await batch(db, [
+    sql`insert into player values (1, 'a'), (2, null)`.compile(db),
+    sql`insert into game values (10, 1)`.compile(db),
+  ]);
+  const select = db.selectFrom("game").select("id").compile();
+  const [games] = await readAll(db, [select]);
+  if (games.rows.length !== 1) throw new Error("batch() inserted no game");
 };
 
 export const down = async (db: MigrationDb) => {
