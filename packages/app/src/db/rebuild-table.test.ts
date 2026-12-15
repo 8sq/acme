@@ -52,8 +52,8 @@ const reset = async () => {
     ...["seat", "game", "player", "node", "left_side", "right_side"].map(
       (table) => `drop table if exists ${table}`,
     ),
-    "drop table if exists acme_migration",
-    "drop table if exists acme_migration_lock",
+    "drop table if exists migrations",
+    "drop table if exists migration_lock",
   ]);
 };
 
@@ -75,7 +75,7 @@ describe.runIf(!isPostgres)("rebuildTable on SQLite and D1", () => {
       "insert into seat values (100, 10), (101, 11)",
     ]);
     const query =
-      "select type, name from sqlite_master where name not like 'sqlite%' and name not like 'acme%' and name not like '_cf%' order by name";
+      "select type, name from sqlite_master where name not like 'sqlite%' and name not like 'migration%' and name not like '_cf%' order by name";
     const before = await read(query);
     const events = await rebuild("player", requiredName);
 
@@ -161,7 +161,7 @@ describe.runIf(!isPostgres)("rebuildTable on SQLite and D1", () => {
       "insert into game values (10, 1)",
     ]);
     const query =
-      "select name, sql from sqlite_master where sql is not null and name not like 'acme%'";
+      "select name, sql from sqlite_master where sql is not null and name not like 'migration%'";
     const before = await read(query);
 
     const { create } = requiredName;

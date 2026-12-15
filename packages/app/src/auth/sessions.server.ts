@@ -64,10 +64,10 @@ export const findSession = async (
   if (id === null) return null;
 
   const row = await getAuthDb()
-    .selectFrom("acme_session")
-    .innerJoin("acme_user", "acme_user.id", "acme_session.user_id")
-    .select(["acme_user.id", "name", "email", "expires_at"])
-    .where("acme_session.id", "=", id)
+    .selectFrom("sessions")
+    .innerJoin("users", "users.id", "sessions.user_id")
+    .select(["users.id", "name", "email", "expires_at"])
+    .where("sessions.id", "=", id)
     .where("expires_at", ">", new Date().toISOString())
     .executeTakeFirst();
   if (!row) return null;
@@ -81,14 +81,19 @@ export const findSession = async (
 const deleteExpiredSessions = async (now: Date) => {
   const db = getAuthDb();
   const expired = db
-    .selectFrom("acme_session")
+    .selectFrom("sessions")
     .select("id")
     .where("expires_at", "<=", now.toISOString())
     .orderBy("expires_at")
     .orderBy("id")
     .limit(maxExpiredDeletes);
   try {
-    await db.deleteFrom("acme_session").where("id", "in", expired).execute();
+    // Checked again: a session may be renewed after the subquery reads it.
+    await db
+      .deleteFrom("sessions")
+      .where("id", "in", expired)
+      .where("expires_at", "<=", now.toISOString())
+      .execute();
   } catch (error) {
     console.error("deleting expired sessions failed", error);
   }
@@ -105,7 +110,7 @@ export const signIn = async (request: Request, userId: string) => {
   const now = new Date();
   const expiresAt = new Date(now.getTime() + sessionSeconds * 1000);
   const insertSession = db
-    .insertInto("acme_session")
+    .insertInto("sessions")
     .values({
       id: await hashToken(token),
       user_id: userId,
@@ -115,7 +120,7 @@ export const signIn = async (request: Request, userId: string) => {
     .compile();
   // Matches no row when the request carries no token.
   const deletePrevious = db
-    .deleteFrom("acme_session")
+    .deleteFrom("sessions")
     .where("id", "=", (await readSessionId(request)) ?? "")
     .compile();
   await batch(db, [insertSession, deletePrevious]);
@@ -131,7 +136,7 @@ export const signIn = async (request: Request, userId: string) => {
 export const signOut = async (request: Request) => {
   const id = await readSessionId(request);
   if (id !== null) {
-    await getAuthDb().deleteFrom("acme_session").where("id", "=", id).execute();
+    await getAuthDb().deleteFrom("sessions").where("id", "=", id).execute();
   }
 
   return serializeCookie("", 0);

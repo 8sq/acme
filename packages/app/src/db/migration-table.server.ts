@@ -2,33 +2,37 @@ import { compareMigrationNames } from "@acme/shared/rules";
 import type { Step } from "./d1-lock.server.ts";
 import type { MigrationDb } from "./migrate.server.ts";
 
-const migrationTable = "acme_migration";
+const migrationTable = "migrations";
 
-// Postgres can throw on `if not exists` while another run creates the table.
-const createTable = async (
-  db: MigrationDb,
-  table: string,
-  create: () => Promise<unknown>,
-) => {
+const createTable = async (db: MigrationDb) => {
+  await db.schema
+    .createTable(migrationTable)
+    .ifNotExists()
+    .addColumn("database", "varchar(255)", (column) => column.notNull())
+    .addColumn("name", "varchar(255)", (column) => column.notNull())
+    .addColumn("timestamp", "varchar(255)", (column) => column.notNull())
+    .addPrimaryKeyConstraint("migrations_pkey", ["database", "name"])
+    .execute();
+};
+
+// Other tools also name theirs `migrations`. Columns are qualified because
+// SQLite can read an unknown "name" as a string.
+const checkColumns = async (db: MigrationDb) => {
+  const columns = ["database", "name", "timestamp"].map((column) => {
+    return `${migrationTable}.${column}`;
+  });
   try {
-    await create();
+    await db.selectFrom(migrationTable).select(columns).limit(0).execute();
   } catch (error) {
-    const tables = await db.introspection.getTables();
-    if (!tables.some(({ name }) => name === table)) throw error;
+    const message = `cannot use the table "${migrationTable}": another tool may have created it`;
+    throw new Error(message, { cause: error });
   }
 };
 
 export const createMigrationTable = async (db: MigrationDb) => {
-  await createTable(db, migrationTable, () => {
-    return db.schema
-      .createTable(migrationTable)
-      .ifNotExists()
-      .addColumn("database", "varchar(255)", (column) => column.notNull())
-      .addColumn("name", "varchar(255)", (column) => column.notNull())
-      .addColumn("timestamp", "varchar(255)", (column) => column.notNull())
-      .addPrimaryKeyConstraint("acme_migration_pkey", ["database", "name"])
-      .execute();
-  });
+  // Postgres can throw on `if not exists` while another run creates the table.
+  await createTable(db).catch(() => createTable(db));
+  await checkColumns(db);
 };
 
 // In name order. Names sharing a database share this table too.

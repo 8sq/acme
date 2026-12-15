@@ -2,14 +2,14 @@ import { type Kysely, sql } from "kysely";
 import { batch, getDb } from "../db/index.server.ts";
 
 interface AuthTables {
-  acme_user: {
+  users: {
     id: string;
     name: string | null;
     email: string | null;
     created_at: string;
   };
-  acme_login: { provider: string; subject: string; user_id: string };
-  acme_session: {
+  logins: { provider: string; subject: string; user_id: string };
+  sessions: {
     id: string;
     user_id: string;
     created_at: string;
@@ -63,19 +63,19 @@ export const findOrCreateUser = async (login: Login): Promise<User> => {
   const createdAt = asText(new Date().toISOString());
 
   const knownUserId = db
-    .selectFrom("acme_login")
+    .selectFrom("logins")
     .select("user_id")
     .where("provider", "=", login.provider)
     .where("subject", "=", login.subject);
   const isFirstLogin = sql<boolean>`not exists ${knownUserId}`;
   const insertUser = sql`
-    insert into acme_user (id, name, email, created_at)
+    insert into users (id, name, email, created_at)
     select ${id}, ${name}, ${email}, ${createdAt} where ${isFirstLogin}`;
   const insertLogin = sql`
-    insert into acme_login (provider, subject, user_id)
+    insert into logins (provider, subject, user_id)
     select ${provider}, ${subject}, ${id} where ${isFirstLogin}`;
   const updateUser = db
-    .updateTable("acme_user")
+    .updateTable("users")
     .set({
       name: sql`coalesce(${name}, name)`,
       email: sql`coalesce(${email}, email)`,

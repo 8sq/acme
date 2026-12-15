@@ -22,20 +22,20 @@ const ada = { provider: "google", subject: "1", name: "Ada", email: "a@b.c" };
 
 const countRows = async () => {
   const db = getAuthDb();
-  const users = await db.selectFrom("acme_user").select("id").execute();
-  const logins = await db.selectFrom("acme_login").select("user_id").execute();
+  const users = await db.selectFrom("users").select("id").execute();
+  const logins = await db.selectFrom("logins").select("user_id").execute();
   return { users: users.length, logins: logins.length };
 };
 
 const getSessionIds = async () => {
-  const query = getAuthDb().selectFrom("acme_session").select("id");
+  const query = getAuthDb().selectFrom("sessions").select("id");
   const rows = await query.orderBy("id").execute();
   return rows.map(({ id }) => id);
 };
 
 const insertSession = async (id: string, userId: string, expiresAt: Date) => {
   await getAuthDb()
-    .insertInto("acme_session")
+    .insertInto("sessions")
     .values({
       id,
       user_id: userId,
@@ -75,10 +75,23 @@ describe("the auth migration", () => {
     expect(await countRows()).toEqual({ users: 0, logins: 0 });
   });
 
+  it("creates no table when the app already has one of them", async () => {
+    await resetTables();
+    await migrateTo("none");
+    const db = getDb("default");
+    await sql`create table sessions (id text)`.execute(db);
+    const running = migrateTo("00");
+    await expect(running).rejects.toThrow("failed at 00_0001_create_auth");
+    const tables = await db.introspection.getTables();
+    await sql`drop table sessions`.execute(db);
+
+    expect(tables.map(({ name }) => name)).not.toContain("users");
+  });
+
   it("refuses an expiry in another format", async () => {
     await resetTables();
     const { id } = await findOrCreateUser(ada);
-    const insert = sql`insert into acme_session (id, user_id, created_at, expires_at)
+    const insert = sql`insert into sessions (id, user_id, created_at, expires_at)
       values ('a', ${id}, '', '2026-12-15 00:00:00')`;
 
     await expect(insert.execute(getDb("default"))).rejects.toThrow(/check/iu);
@@ -88,7 +101,7 @@ describe("the auth migration", () => {
     await resetTables();
     const { id } = await findOrCreateUser(ada);
     await signIn(createRequest(), id);
-    await getAuthDb().deleteFrom("acme_user").where("id", "=", id).execute();
+    await getAuthDb().deleteFrom("users").where("id", "=", id).execute();
 
     expect(await countRows()).toEqual({ users: 0, logins: 0 });
     expect(await getSessionIds()).toEqual([]);
@@ -244,7 +257,7 @@ describe("sessions", () => {
     await insertSession("expired", id, new Date(0));
     // A row referencing the expired session makes its delete fail.
     const db = getAuthDb();
-    await sql`create table session_hold (id text references acme_session (id))`.execute(
+    await sql`create table session_hold (id text references sessions (id))`.execute(
       db,
     );
     await sql`insert into session_hold values ('expired')`.execute(db);
@@ -265,8 +278,10 @@ describe("sessions", () => {
       return signIn(createRequest(), id);
     });
     await Promise.all(signIns);
+    // Overlapping cleanups may all pick the same 100 rows.
+    await signIn(createRequest(), id);
 
-    expect(await getSessionIds()).toHaveLength(20);
+    expect(await getSessionIds()).toHaveLength(21);
   });
 
   it("signs out, with or without a session", async () => {
