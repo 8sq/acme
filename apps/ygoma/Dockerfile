@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 FROM node:24.24.0-trixie-slim AS build
-RUN npm install -g pnpm@12.27.0
+RUN npm install -g pnpm@12.29.0
 WORKDIR /repo
 
 # The lockfile alone keys the download layer, so editing sources skips it.
