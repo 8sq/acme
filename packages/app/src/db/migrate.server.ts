@@ -5,6 +5,7 @@ import { checkMigrationNames } from "@acme/shared/rules";
 import { migrateDatabases } from "./migrator.server.ts";
 
 export { Kysely, sql } from "kysely";
+export { rebuildTable, type TableRebuild } from "./rebuild-table.server.ts";
 
 /**
  * The `db` passed to `up` and `down`, typed loosely: schemas change over time.
@@ -37,6 +38,7 @@ export type Migrations = Record<
  * database ended.
  *
  * Steps inside a transaction are only kept once `persisted` follows.
+ * `rebuilding` comes from `rebuildTable()`, inside a step.
  * `skipped` means a newer build ran first: `notInBuild` lists its migrations.
  * `lockTakenOver` means a D1 run stopped holding the lock, at `stoppedStep`.
  * `restoreCommand` undoes a failed run's D1 changes that stayed applied.
@@ -50,6 +52,7 @@ export type MigrationEvent =
       status: "running" | "done" | "failed";
     }
   | { type: "persisted" | "rolledBack"; database: string }
+  | { type: "rebuilding"; database: string; tables: readonly string[] }
   | { type: "skipped"; database: string; notInBuild: readonly string[] }
   | { type: "restorePoint"; database: string; bookmark: string }
   | {
@@ -186,6 +189,12 @@ const createProgressWriter = (colors: boolean) => {
   };
 
   return (event: MigrationEvent) => {
+    // On the running step's line, before its "done!".
+    if (event.type === "rebuilding") {
+      process.stdout.write(`rebuilding ${event.tables.join(", ")}... `);
+      return;
+    }
+
     const notice = getNotice(event);
     if (notice !== null) {
       console.log(`${event.database}: ${notice}`);

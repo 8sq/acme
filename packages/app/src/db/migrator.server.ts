@@ -8,6 +8,7 @@ import type {
   MigrationEvent,
   Migrations,
 } from "./migrate.server.ts";
+import { setRebuildListener } from "./rebuild-table.server.ts";
 import { getSteps, getTargetIndex } from "./version-check.server.ts";
 
 const migrationTable = "acme_migration";
@@ -75,6 +76,9 @@ const runSteps = async (
   const check = { ...run, appMajor: __ACME_APP_MAJOR__ };
   const { steps, notInBuild } = getSteps(check, applied);
   if (notInBuild.length > 0) report({ type: "skipped", database, notInBuild });
+  setRebuildListener(db, (tables) => {
+    report({ type: "rebuilding", database, tables });
+  });
 
   for (const { name, direction } of steps) {
     const step = { type: "step" as const, database, name, direction };

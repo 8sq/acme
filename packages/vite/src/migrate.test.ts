@@ -557,6 +557,33 @@ describe("migrate.js on D1, copied out of a workerd build", () => {
   });
 });
 
+describe("rebuildTable() in a workerd build", () => {
+  it("rebuilds over REST, then back", async () => {
+    const root = path.join(fixturePath, "../rebuild-table");
+    await buildApp(root, workerdEnv);
+    const server = await startD1RestServer(["fixture-default"]);
+    const script = path.join(root, "build/migrate.js");
+    const run = await runCommand(process.execPath, [script], {
+      env: server.env,
+    });
+    const sqlite = server.getSqlite("fixture-default");
+    const players = sqlite.prepare("select name from player_names").all();
+    const revert = await runCommand(
+      process.execPath,
+      [script, "00_0001", "--db", "default"],
+      { env: server.env },
+    );
+    await server.close();
+
+    expect(run).toMatchObject({ code: 0, stderr: "" });
+    expect(run.stdout).toContain(
+      "default: applying 00_0002_require_player_name... rebuilding player, game... done!\n",
+    );
+    expect(players).toEqual([{ name: "played" }, { name: "unknown" }]);
+    expect(revert).toMatchObject({ code: 0, stderr: "" });
+  }, 60_000);
+});
+
 describe("the migrate build", () => {
   it.each([
     { target: "node", env: {} },
