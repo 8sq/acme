@@ -11,6 +11,7 @@ import type {
   MigrationEvent,
   Migrations,
 } from "./migrate.server.ts";
+import { getSteps } from "./version-check.server.ts";
 
 const migrationTable = "acme_migration";
 const lockOptions = {
@@ -88,36 +89,6 @@ const getTargetIndex = (names: readonly string[], target: string) => {
   });
 };
 
-const checkApplied = (names: readonly string[], applied: readonly string[]) => {
-  const unknown = applied.find((name) => !names.includes(name));
-  if (unknown !== undefined) {
-    throw new Error(`applied migration ${unknown} is not in this build`);
-  }
-
-  const gap = names.find(
-    (name, index) => index < applied.length && name !== applied[index],
-  );
-  if (gap !== undefined) {
-    const message = `${gap} is not applied, but the later ${applied.at(-1)} is`;
-    throw new Error(message);
-  }
-};
-
-// Down from the last applied, up from the first pending: both in name order.
-const getSteps = (
-  names: readonly string[],
-  applied: readonly string[],
-  targetCount: number,
-) => {
-  if (targetCount < applied.length) {
-    const reverted = applied.slice(targetCount).toReversed();
-    return reverted.map((name) => ({ name, direction: "down" as const }));
-  }
-  return names
-    .slice(applied.length, targetCount)
-    .map((name) => ({ name, direction: "up" as const }));
-};
-
 type Report = (event: MigrationEvent) => void;
 
 // `targetCount` is how many migrations, in name order, stay applied.
@@ -132,15 +103,16 @@ interface DatabaseRun {
 }
 
 const runSteps = async (db: MigrationDb, run: DatabaseRun, report: Report) => {
-  const { database, migrations, targetCount } = run;
-  const names = Object.keys(migrations).toSorted(compareMigrationNames);
+  const { database, migrations } = run;
   const rows = await db.selectFrom(migrationTable).select("name").execute();
   const applied = rows
     .map(({ name }) => String(name))
     .toSorted(compareMigrationNames);
-  checkApplied(names, applied);
+  const check = { ...run, appMajor: __ACME_APP_MAJOR__ };
+  const { steps, notInBuild } = getSteps(check, applied);
+  if (notInBuild.length > 0) report({ type: "skipped", database, notInBuild });
 
-  for (const { name, direction } of getSteps(names, applied, targetCount)) {
+  for (const { name, direction } of steps) {
     const step = { type: "step" as const, database, name, direction };
     run.running = name;
     run.hasSteps = true;
@@ -285,10 +257,9 @@ export const migrateDatabases = async (
     if (activeRun === undefined) throw error;
 
     const { database, running } = activeRun;
-    const location = running === undefined ? "" : ` at ${running}`;
-    const failure = isCommitting
-      ? "commit failed"
-      : `migration failed${location}`;
+    const stepFailure =
+      running === undefined ? "not migrated" : `migration failed at ${running}`;
+    const failure = isCommitting ? "commit failed" : stepFailure;
     const message = `database "${database}": ${failure}`;
     throw new Error(message, { cause: error });
   } finally {

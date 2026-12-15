@@ -24,14 +24,20 @@ export const getDbKind: (db: MigrationDb) => "sqlite" | "postgres" | "d1" =
  * Migrations by name, `XX_YYYY_migration_name`, each with `up` and `down`.
  *
  * Never rename one that has run: the database stores its name.
+ * Each must stay correct while older builds of its major keep writing.
+ * A `hotfix` of an older major may run after later migrations have.
  */
-export type Migrations = Record<string, Required<Migration>>;
+export type Migrations = Record<
+  string,
+  Required<Migration> & { hotfix?: boolean }
+>;
 
 /**
  * Progress from `migrate()`: each step before and after it runs, then how each
  * database ended.
  *
  * Steps inside a transaction are only kept once `persisted` follows.
+ * `skipped` means a newer build ran first: `notInBuild` lists its migrations.
  */
 export type MigrationEvent =
   | {
@@ -41,7 +47,8 @@ export type MigrationEvent =
       direction: "up" | "down";
       status: "running" | "done" | "failed";
     }
-  | { type: "persisted" | "rolledBack"; database: string };
+  | { type: "persisted" | "rolledBack"; database: string }
+  | { type: "skipped"; database: string; notInBuild: readonly string[] };
 
 // The build imports migration modules untyped, past the `Migrations` type.
 const checkDowns = (database: string, migrations: Migrations) => {
@@ -137,6 +144,12 @@ const createProgressWriter = (colors: boolean) => {
   };
 
   return (event: MigrationEvent) => {
+    if (event.type === "skipped") {
+      const list = event.notInBuild.join(", ");
+      console.log(`${event.database}: skipped, a newer build applied ${list}`);
+      return;
+    }
+
     if (event.type !== "step") {
       const isPersisted = event.type === "persisted";
       const outcome = isPersisted

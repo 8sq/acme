@@ -6,7 +6,10 @@ import {
 
 const include = ["src/db/**/*.test.ts"];
 // What @acme/vite stamps in an app.
-const define = { __ACME_DATABASES__: JSON.stringify(["default", "audit"]) };
+const define = {
+  __ACME_DATABASES__: JSON.stringify(["default", "audit"]),
+  __ACME_APP_MAJOR__: "1",
+};
 const postgresUrl = process.env.ACME_TEST_POSTGRES_URL;
 
 // Defined only when a server is given, so `pnpm test` needs no Postgres.

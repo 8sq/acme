@@ -141,8 +141,7 @@ const startOtherRun = async (url: string) => {
     await client.end();
   };
 };
-const createTable = async (url: string, table: string) => {
-  const statement = `create table ${table} (id integer primary key)`;
+const runStatement = async (url: string, statement: string) => {
   if (url.startsWith("sqlite:")) {
     const database = new Database(url.slice("sqlite:".length));
     database.exec(statement);
@@ -229,7 +228,8 @@ describe.each(backends)("migrate.js on $name", ({ createEnv }) => {
   });
 
   it("exits 1 at a failing database, rolling every one back", async () => {
-    await createTable(env.AUDIT_DATABASE_URL, "entry");
+    const createEntry = "create table entry (id integer primary key)";
+    await runStatement(env.AUDIT_DATABASE_URL, createEntry);
     const run = await runMigrate(env);
 
     expect(run.code).toBe(1);
@@ -253,6 +253,28 @@ describe.each(backends)("migrate.js on $name", ({ createEnv }) => {
     expect(run.code).toBe(1);
     expect(run.stderr).toContain("a target needs --db <name>");
     expect(await getTables(env.DEFAULT_DATABASE_URL)).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: "02_0001_later",
+      code: 1,
+      output:
+        "applied 02_0001_later is past this build's major 01; roll back with that later build: node build/server/migrate.js 01 --db default",
+    },
+    {
+      name: "01_0002_newer",
+      code: 0,
+      output: "default: skipped, a newer build applied 01_0002_newer",
+    },
+  ])("exits $code with $name applied", async ({ name, code, output }) => {
+    await runMigrate(env, ["--db", "default"]);
+    const insert = `insert into acme_migration (name, timestamp) values ('${name}', '')`;
+    await runStatement(env.DEFAULT_DATABASE_URL, insert);
+    const run = await runMigrate(env, ["--db", "default"]);
+
+    expect(run.code).toBe(code);
+    expect(`${run.stdout}${run.stderr}`).toContain(output);
   });
 
   it("waits for a migrator mid-run, then applies the rest", async () => {

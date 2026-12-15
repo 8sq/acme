@@ -45,6 +45,10 @@ const readDatabaseMigrations = (directory: string, appMajor: number) => {
   return names.toSorted(compareMigrationNames);
 };
 
+const readAppMajor = (root: string) => {
+  return Number(readAppPackage(root).version.split(".", 1)[0]);
+};
+
 // Undefined without app/migrations/: the build then emits no migrate.js.
 const readMigrations = (root: string, databases: readonly string[]) => {
   const migrationsPath = path.join(root, "app", "migrations");
@@ -60,7 +64,7 @@ const readMigrations = (root: string, databases: readonly string[]) => {
     throw new Error(message);
   }
 
-  const appMajor = Number(readAppPackage(root).version.split(".", 1)[0]);
+  const appMajor = readAppMajor(root);
   const directories = entries.map((entry) => entry.name);
   const migrations = directories.map((name) => {
     const directory = path.join(migrationsPath, name);
@@ -178,9 +182,10 @@ export const createMigratePlugin = (databases: readonly string[]): Plugin => {
       migrations = readMigrations(root, databases);
       if (!migrations || isWorkerd) return;
 
+      const define = { __ACME_APP_MAJOR__: String(readAppMajor(root)) };
       const input = { index: serverBuildId, "acme-migrate": migrateEntryId };
       const build = { rolldownOptions: { input } };
-      return { environments: { ssr: { build } } };
+      return { define, environments: { ssr: { build } } };
     },
     // Runs after React Router gives every server entry the same file name.
     configEnvironment: {

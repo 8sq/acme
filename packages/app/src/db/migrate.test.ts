@@ -58,8 +58,21 @@ const uncommittableMigration: Migrations[string] = {
   down: () => Promise.resolve(),
 };
 
+const laterMajorRefusal =
+  "applied 02_0001_later is past this build's major 01; roll back with that later build: node build/server/migrate.js 01 --db default";
+const notInBuildRefusal =
+  "applied 01_0002_newer is not in this build; migrate with a build that has it";
+const lateRefusal =
+  "00_0002_gadget is not applied, but the later 01_0001_gizmo is; only a hotfix of an older major runs late";
+
+const insertApplied = async (name: string) => {
+  const timestamp = new Date().toISOString();
+  const insert = sql`insert into acme_migration (name, timestamp) values (${name}, ${timestamp})`;
+  await insert.execute(getDb("default"));
+};
+
 const resetDatabases = async () => {
-  const tables = ["widget", "gadget", "gizmo", "entry", "broken"];
+  const tables = ["widget", "gadget", "gizmo", "entry", "broken", "hotfix"];
   const deferredTables = ["child", "parent"];
   const migrationTables = ["acme_migration", "acme_migration_lock"];
   for (const name of databases) {
@@ -420,26 +433,87 @@ describe("migrate", () => {
   });
 
   it.each([
-    {
-      applied: "02_0001_unknown",
-      message: "applied migration 02_0001_unknown is not in this build",
-    },
-    {
-      applied: "01_0001_gizmo",
-      message: "00_0002_gadget is not applied, but the later 01_0001_gizmo is",
-    },
-  ])(
-    "refuses a database with $applied applied",
-    async ({ applied, message }) => {
-      await migrate(migrations, ["00_0001", "--db", "default"]);
-      const timestamp = new Date().toISOString();
-      const insert = sql`insert into acme_migration (name, timestamp) values (${applied}, ${timestamp})`;
-      await insert.execute(getDb("default"));
-      const running = migrate(migrations, ["--db", "default"]);
+    { from: "00_0002", name: "02_0001_later", refusal: laterMajorRefusal },
+    { from: "00_0002", name: "01_0002_newer", refusal: notInBuildRefusal },
+    { from: "00_0001", name: "01_0001_gizmo", refusal: lateRefusal },
+  ])("refuses $name applied, from $from", async ({ from, name, refusal }) => {
+    await migrate(migrations, [from, "--db", "default"]);
+    await insertApplied(name);
+    const running = migrate(migrations, ["--db", "default"]);
 
-      await expect(running).rejects.toThrow("migration failed");
-      await expect(running).rejects.toHaveProperty("cause.message", message);
-      expect(await getTables("default")).toEqual(["widget"]);
+    await expect(running).rejects.toThrow('database "default": not migrated');
+    await expect(running).rejects.toHaveProperty("cause.message", refusal);
+    const tables = from === "00_0001" ? ["widget"] : ["gadget", "widget"];
+    expect(await getTables("default")).toEqual(tables);
+  });
+
+  it("refuses a target while a newer build's migration is applied", async () => {
+    await migrate(migrations, ["--db", "default"]);
+    await insertApplied("01_0002_newer");
+    const running = migrate(migrations, ["00", "--db", "default"]);
+
+    await expect(running).rejects.toHaveProperty(
+      "cause.message",
+      notInBuildRefusal,
+    );
+    expect(await getTables("default")).toEqual(["gadget", "gizmo", "widget"]);
+  });
+
+  it.each(["01_0002_newer", "00_0003_hotfix"])(
+    "skips a migrated database with a newer build's %s applied",
+    async (name) => {
+      await migrate(migrations, []);
+      await insertApplied(name);
+      const events: MigrationEvent[] = [];
+      await migrate(migrations, ["01", "--db", "default"], (event) => {
+        events.push(event);
+      });
+
+      const skipped = { database: "default", notInBuild: [name] };
+      expect(events).toEqual([{ type: "skipped", ...skipped }]);
+    },
+  );
+
+  it("applies a hotfix of an older major late, once", async () => {
+    const hotfix = { ...createTableMigration("hotfix"), hotfix: true };
+    const fixed = { ...defaultMigrations, "00_0003_hotfix": hotfix };
+    await migrate(migrations, []);
+    const steps: string[] = [];
+    const collectStep = (event: MigrationEvent) => {
+      if (event.type === "step" && event.status === "done") {
+        steps.push(`${event.direction} ${event.name}`);
+      }
+    };
+    await migrate({ ...migrations, default: fixed }, [], collectStep);
+    await migrate({ ...migrations, default: fixed }, [], collectStep);
+    await migrate({ default: fixed }, ["none", "--db", "default"], collectStep);
+
+    expect(steps).toEqual([
+      "up 00_0003_hotfix",
+      "down 01_0001_gizmo",
+      "down 00_0003_hotfix",
+      "down 00_0002_gadget",
+      "down 00_0001_widget",
+    ]);
+  });
+
+  it.each([
+    { name: "00_0003_late", isHotfix: false, last: "01_0001_gizmo" },
+    { name: "00_0001_widget", isHotfix: true, last: "00_0002_gadget" },
+  ])(
+    "refuses $name late, hotfix: $isHotfix",
+    async ({ name, isHotfix, last }) => {
+      await migrate(migrations, [last, "--db", "default"]);
+      const unapply = sql`delete from acme_migration where name = ${name}`;
+      await unapply.execute(getDb("default"));
+      const late = { ...createTableMigration("late"), hotfix: isHotfix };
+      const lateMigrations = { ...defaultMigrations, [name]: late };
+      const running = migrate({ default: lateMigrations }, ["--db", "default"]);
+
+      await expect(running).rejects.toHaveProperty(
+        "cause.message",
+        `${name} is not applied, but the later ${last} is; only a hotfix of an older major runs late`,
+      );
     },
   );
 
