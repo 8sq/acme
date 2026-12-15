@@ -28,3 +28,14 @@ export const batch = <Schema>(
 
 // One D1 request; atomic too, though readAll() doesn't promise it.
 export const readAll = batch;
+
+// Time Travel is reachable only over REST, outside a Worker.
+export const createRestorePoint = (
+  _name: string,
+): Promise<{
+  bookmark: string;
+  command: string;
+  restore: () => Promise<void>;
+} | null> => {
+  return Promise.resolve(null);
+};

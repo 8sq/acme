@@ -10,6 +10,7 @@
     },
     "#runtime/db": {
       "workerd": "@acme/workerd/db",
+      "d1-rest": "@acme/workerd/d1-rest",
       "default": "@acme/node/db"
     }
   },
@@ -21,6 +22,7 @@
   },
   "dependencies": {
     "@acme/node": "workspace:*",
+    "@acme/shared": "workspace:*",
     "isbot": "catalog:",
     "kysely": "catalog:"
   },
