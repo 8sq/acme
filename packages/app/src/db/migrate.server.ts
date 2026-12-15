@@ -38,6 +38,7 @@ export type Migrations = Record<
  *
  * Steps inside a transaction are only kept once `persisted` follows.
  * `skipped` means a newer build ran first: `notInBuild` lists its migrations.
+ * `lockTakenOver` means a D1 run stopped holding the lock, at `stoppedStep`.
  */
 export type MigrationEvent =
   | {
@@ -48,7 +49,12 @@ export type MigrationEvent =
       status: "running" | "done" | "failed";
     }
   | { type: "persisted" | "rolledBack"; database: string }
-  | { type: "skipped"; database: string; notInBuild: readonly string[] };
+  | { type: "skipped"; database: string; notInBuild: readonly string[] }
+  | {
+      type: "lockTakenOver";
+      database: string;
+      stoppedStep?: { name: string; direction: "up" | "down" };
+    };
 
 // The build imports migration modules untyped, past the `Migrations` type.
 const checkDowns = (database: string, migrations: Migrations) => {
@@ -147,6 +153,16 @@ const createProgressWriter = (colors: boolean) => {
     if (event.type === "skipped") {
       const list = event.notInBuild.join(", ");
       console.log(`${event.database}: skipped, a newer build applied ${list}`);
+      return;
+    }
+
+    if (event.type === "lockTakenOver") {
+      const { stoppedStep: step } = event;
+      const verb = step?.direction === "down" ? "reverting" : "applying";
+      const stop = step ? `, which stopped while ${verb} ${step.name}` : "";
+      console.log(
+        `${event.database}: took over the expired lock of a run${stop}`,
+      );
       return;
     }
 

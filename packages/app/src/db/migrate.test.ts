@@ -8,6 +8,7 @@ import {
   migrate,
   sql,
 } from "./migrate.server.ts";
+import { acquireD1Lock } from "./d1-lock.server.ts";
 
 const database = inject("database");
 const isD1 = database === "d1";
@@ -537,8 +538,55 @@ describe("migrate", () => {
     const error = refused?.reason as Error;
     expect(error.cause).toHaveProperty(
       "message",
-      expect.stringContaining("lock is already held"),
+      expect.stringMatching(
+        /^the migration lock (is held|was taken) by another run/u,
+      ),
     );
+  });
+
+  it.runIf(isD1)("takes over an expired lock, naming its step", async () => {
+    await migrate(migrations, ["00_0001", "--db", "default"]);
+    const expire = sql`update acme_migration_lock set holder = 'killed', expires_at = unixepoch() - 1, running_name = '00_0002_gadget', running_direction = 'up'`;
+    await expire.execute(getDb("default"));
+    const events: MigrationEvent[] = [];
+    await migrate(migrations, ["--db", "default"], (event) => {
+      events.push(event);
+    });
+
+    expect(events[0]).toEqual({
+      type: "lockTakenOver",
+      database: "default",
+      stoppedStep: { name: "00_0002_gadget", direction: "up" },
+    });
+    expect(await getTables("default")).toEqual(["gadget", "gizmo", "widget"]);
+  });
+
+  it.runIf(isD1)("renews its lease while running", async () => {
+    const db = getDb("default");
+    // Whole seconds on D1's clock, so a lease shorter than 2 s can lapse.
+    const timing = { leaseSeconds: 2, renewalMs: 200 };
+    const lock = await acquireD1Lock(db, "default", timing);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 3500);
+    });
+
+    const second = acquireD1Lock(db, "default", timing);
+    await expect(second).rejects.toThrow("held by another run");
+    await lock.release();
+    const third = await acquireD1Lock(db, "default", timing);
+    await third.release();
+  });
+
+  it.runIf(isD1)("stops at the next step once its lock is lost", async () => {
+    const db = getDb("default");
+    const lock = await acquireD1Lock(db, "default");
+    await sql`update acme_migration_lock set holder = 'other'`.execute(db);
+
+    const step = { name: "00_0001_widget", direction: "up" } as const;
+    await expect(lock.markStep(step)).rejects.toThrow(
+      "lost the migration lock: unrenewed for over 60 seconds",
+    );
+    await lock.release();
   });
 
   it("releases its lock after a failure", async () => {

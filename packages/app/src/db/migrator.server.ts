@@ -1,4 +1,5 @@
 import type { ControlledTransaction } from "kysely";
+import { acquireD1Lock, type Step } from "./d1-lock.server.ts";
 import { getDb, getDbKind } from "#runtime/db";
 import {
   compareMigrationNames,
@@ -14,10 +15,6 @@ import type {
 import { getSteps } from "./version-check.server.ts";
 
 const migrationTable = "acme_migration";
-const lockOptions = {
-  lockTable: "acme_migration_lock",
-  lockRowId: "migration_lock",
-};
 
 // Postgres can throw on `if not exists` while another run creates the table.
 const createTable = async (
@@ -46,26 +43,6 @@ const createMigrationTable = async (db: MigrationDb) => {
   });
 };
 
-const createLockTable = async (db: MigrationDb) => {
-  await createTable(db, lockOptions.lockTable, () => {
-    return db.schema
-      .createTable(lockOptions.lockTable)
-      .ifNotExists()
-      .addColumn("id", "varchar(255)", (column) => {
-        return column.notNull().primaryKey();
-      })
-      .addColumn("is_locked", "integer", (column) => {
-        return column.notNull().defaultTo(0);
-      })
-      .execute();
-  });
-  await db
-    .insertInto(lockOptions.lockTable)
-    .values({ id: lockOptions.lockRowId, is_locked: 0 })
-    .onConflict((conflict) => conflict.column("id").doNothing())
-    .execute();
-};
-
 // The index of the last migration to keep applied, -1 for none.
 const getTargetIndex = (names: readonly string[], target: string) => {
   if (target === "none") {
@@ -90,6 +67,8 @@ const getTargetIndex = (names: readonly string[], target: string) => {
 };
 
 type Report = (event: MigrationEvent) => void;
+// D1 records the step in its lock row, for a run that takes over.
+type MarkStep = (step: Step | null) => Promise<void>;
 
 // `targetCount` is how many migrations, in name order, stay applied.
 interface DatabaseRun {
@@ -102,7 +81,12 @@ interface DatabaseRun {
   isCommitted: boolean;
 }
 
-const runSteps = async (db: MigrationDb, run: DatabaseRun, report: Report) => {
+const runSteps = async (
+  db: MigrationDb,
+  run: DatabaseRun,
+  report: Report,
+  markStep: MarkStep = () => Promise.resolve(),
+) => {
   const { database, migrations } = run;
   const rows = await db.selectFrom(migrationTable).select("name").execute();
   const applied = rows
@@ -114,6 +98,8 @@ const runSteps = async (db: MigrationDb, run: DatabaseRun, report: Report) => {
 
   for (const { name, direction } of steps) {
     const step = { type: "step" as const, database, name, direction };
+    // oxlint-disable-next-line no-await-in-loop -- migrations run in order
+    await markStep({ name, direction });
     run.running = name;
     run.hasSteps = true;
     report({ ...step, status: "running" });
@@ -133,6 +119,7 @@ const runSteps = async (db: MigrationDb, run: DatabaseRun, report: Report) => {
     }
     report({ ...step, status: "done" });
   }
+  await markStep(null);
   delete run.running;
 };
 
@@ -147,19 +134,19 @@ const lockPostgres = async (db: MigrationDb) => {
   await sql`set local lock_timeout to default`.execute(db);
 };
 
-// Kysely marks `getExecutor()` internal; its own `Migrator` uses it too.
 const runD1 = async (db: MigrationDb, run: DatabaseRun, report: Report) => {
-  const { adapter } = db.getExecutor();
-  await createLockTable(db);
-  await db.connection().execute(async (connection) => {
-    await adapter.acquireMigrationLock(connection, lockOptions);
-    try {
-      await runSteps(connection, run, report);
-      run.isCommitted = true;
-    } finally {
-      await adapter.releaseMigrationLock(connection, lockOptions);
-    }
-  });
+  const { database } = run;
+  const lock = await acquireD1Lock(db, database);
+  if (lock.isTakeover) {
+    report({ type: "lockTakenOver", database, stoppedStep: lock.stoppedStep });
+  }
+
+  try {
+    await runSteps(db, run, report, lock.markStep);
+    run.isCommitted = true;
+  } finally {
+    await lock.release();
+  }
 };
 
 const migrateUncommitted = async (run: DatabaseRun, report: Report) => {
