@@ -13,6 +13,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@acme/shared": "workspace:*",
     "kysely": "catalog:",
     "kysely-cloudflare": "catalog:"
   },

@@ -79,9 +79,17 @@ describe("createD1RestDatabase", () => {
     const fetchSpy = stubFetch(
       createAnswer([emptyResult]),
       createAnswer([emptyResult]),
+      createAnswer([emptyResult]),
     );
     const database = createD1RestDatabase(config);
-    for (const query of ["select 1; select 2", "select 1; 'x'"]) {
+    const trigger =
+      "create temp trigger t after insert on a begin select case 1 when 1 then 2 end; select new.end; end;";
+    const refused = [
+      "select 1; select 2",
+      "select 1; 'x'",
+      `${trigger} select 1`,
+    ];
+    for (const query of refused) {
       const statements = [database.prepare(query)];
       // oxlint-disable-next-line no-await-in-loop -- one refusal at a time
       await expect(database.batch(statements)).rejects.toThrow(
@@ -92,11 +100,11 @@ describe("createD1RestDatabase", () => {
 
     const quoted = `select ';', ";", \`;\`, [;] -- ;\n/* ; */ ;  -- x`;
     const unterminated = "select 1; /* x";
-    for (const query of [quoted, unterminated]) {
+    for (const query of [quoted, unterminated, trigger]) {
       // oxlint-disable-next-line no-await-in-loop -- one query at a time
       await database.batch([database.prepare(query)]);
     }
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
   });
 
   it("sends a batch in one request and maps its results", async () => {
@@ -202,12 +210,25 @@ const runParitySteps = async (db: Kysely<Record<string, ParityTable>>) => {
     select id, txt, typeof(txt) as txt_type, untyped,
       typeof(untyped) as untyped_type, hex(data) as data, ${9} / 2 as half
     from ${sql.table(table)} order by id`.execute(db);
+  const trigger = sql`create trigger acme_rest_trigger after insert on ${sql.table(table)} begin update ${sql.table(table)} set txt = 'triggered' where id = new.id; end`;
+  await batch(db, [
+    trigger.compile(db),
+    db
+      .insertInto(table)
+      .values({ txt: "x", untyped: null, data: null })
+      .compile(),
+  ]);
+  const triggered = await db
+    .selectFrom(table)
+    .select("txt")
+    .where("txt", "=", "triggered")
+    .execute();
   const updated = await db
     .updateTable(table)
     .set({ untyped: null })
     .executeTakeFirst();
   await sql`drop table ${sql.table(table)}`.execute(db);
-  return { inserted, rawInsert, failedBatch, rows, updated };
+  return { inserted, rawInsert, failedBatch, rows, triggered, updated };
 };
 
 const d1Rest = inject("d1Rest");

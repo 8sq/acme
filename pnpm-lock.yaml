@@ -460,6 +460,9 @@ importers:
 
   packages/workerd:
     dependencies:
+      '@acme/shared':
+        specifier: workspace:*
+        version: link:../shared
       kysely:
         specifier: 'catalog:'
         version: 0.29.9

@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./rules": "./src/rules.ts"
+    "./rules": "./src/rules.ts",
+    "./sql": "./src/sql.ts"
   },
   "devDependencies": {
     "@acme/tsconfig": "workspace:*",

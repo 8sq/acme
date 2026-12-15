@@ -1,3 +1,4 @@
+import { getSqlTokens } from "@acme/shared/sql";
 import type { D1DatabaseLike } from "kysely-cloudflare";
 
 type Statement = ReturnType<D1DatabaseLike["prepare"]>;
@@ -13,34 +14,17 @@ interface RestResult {
   meta: { changes: number; last_row_id: number };
 }
 
-const quotes: Record<string, string> = {
-  "'": "'",
-  '"': '"',
-  "`": "`",
-  "[": "]",
-};
-
-// A `;` inside a literal, quoted name or comment ends no statement.
+// A trigger's body holds `;` too: only the one after `; end` ends a trigger.
 const hasSecondStatement = (sql: string) => {
-  let hasStatementEnded = false;
-  for (let index = 0; index < sql.length; index += 1) {
-    const char = sql[index] ?? "";
-    let tokenEnd = index;
-    if (sql.startsWith("--", index)) {
-      tokenEnd = sql.indexOf("\n", index);
-    } else if (sql.startsWith("/*", index)) {
-      tokenEnd = sql.indexOf("*/", index + 2) + 1;
-    } else if (/\S/u.test(char) && hasStatementEnded) {
-      return true;
-    } else if (quotes[char] !== undefined) {
-      tokenEnd = sql.indexOf(quotes[char], index + 1);
-    } else if (char === ";") {
-      hasStatementEnded = true;
-    }
-    // An unterminated literal or comment runs to the end.
-    index = tokenEnd < index ? sql.length : tokenEnd;
-  }
-  return false;
+  const tokens = getSqlTokens(sql).map((token) => token.toLowerCase());
+  const isTrigger = /^create (?:temp |temporary )?trigger /u.test(
+    tokens.slice(0, 4).join(" "),
+  );
+  const end = tokens.findIndex((token, index) => {
+    const isBodyEnd = tokens[index - 2] === ";" && tokens[index - 1] === "end";
+    return token === ";" && (!isTrigger || isBodyEnd);
+  });
+  return end !== -1 && end < tokens.length - 1;
 };
 
 // Booleans become 1 and 0, as kysely-cloudflare binds them.
