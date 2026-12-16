@@ -197,13 +197,14 @@ jobs:
     if: needs.checks.outputs.has-token == 'true'
     needs: [checks, build]
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     environment:
       name: ${{ inputs.app }}-${{ inputs.environment }}
       url: ${{ steps.deploy.outputs.url }}
+    # Never cancel a running deploy: D1 would keep a half-applied migration.
     concurrency:
       group: target-cloudflare-${{ inputs.app }}-${{ inputs.environment }}-${{ inputs.branch }}
-      cancel-in-progress: true
+      cancel-in-progress: false
     steps:
       # No dependency code runs beside the secrets; a build job's cache could be tampered with.
       - name: Setup
@@ -218,6 +219,95 @@ jobs:
         with:
           name: ${{ inputs.app }}-${{ inputs.environment }}-build
           path: ${{ runner.temp }}/build
+
+      # `wrangler deploy` would create them too, but only after the migration.
+      - name: Create databases
+        id: databases
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER: ${{ needs.checks.outputs.scoped-slug }}
+          BUILD: ${{ runner.temp }}/build
+        run: |
+          if [ ! -f "$BUILD/migrate.js" ]; then
+            echo "The build has no migrations."
+            exit 0
+          fi
+
+          # Another Worker's name in the config means a wrong build.
+          names=$(jq -r --arg pattern "\\A$WORKER-[a-z][a-z0-9_]*\\z" '
+            (.d1_databases // [])[].database_name
+            | if type == "string" and test($pattern) then . else error("unexpected D1 database name: \(.)") end
+          ' "$BUILD/server/wrangler.json")
+
+          response="$RUNNER_TEMP/response.json"
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+
+            status=$(jq -n --arg name "$name" '{name: $name}' | curl --silent --show-error --retry 3 \
+              --output "$response" \
+              --write-out '%{http_code}' \
+              --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+              --json @- \
+              "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database")
+            if [ "$status" = "200" ]; then
+              echo "Created D1 database $name."
+            # Cloudflare's "Database with name already exists".
+            elif [ "$status" = "409" ] && jq -e 'any(.errors[]; .code == 7502)' "$response" > /dev/null; then
+              echo "D1 database $name already exists."
+            else
+              echo "::error::Creating D1 database $name failed with status $status."
+              cat "$response"
+              exit 1
+            fi
+          done <<< "$names"
+
+          echo "has-migrations=true" >> "$GITHUB_OUTPUT"
+
+      # Dependency code is bundled in migrate.js, so it gets an empty environment,
+      # no file writes and no child processes. It still has the token and network.
+      - name: Migrate databases
+        if: steps.databases.outputs.has-migrations == 'true'
+        timeout-minutes: 10
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DEPLOY_ENV: ${{ inputs.environment }}
+          SCRIPT: ${{ runner.temp }}/build/migrate.js
+        run: |
+          set -o pipefail
+          # A production restore would also undo what visitors wrote meanwhile.
+          args=(--d1-restore-on-failure)
+          if [ "$DEPLOY_ENV" = "production" ]; then
+            args=()
+          fi
+
+          log="$RUNNER_TEMP/migrate.log"
+          failed=""
+          # Its output must not be read as workflow commands, such as add-mask.
+          resume=$(openssl rand -hex 16)
+          echo "::stop-commands::$resume"
+          # node:sqlite would write files despite --permission.
+          env -i \
+            CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" \
+            CLOUDFLARE_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT_ID" \
+            "$(command -v node)" --no-experimental-sqlite --permission --allow-fs-read="$SCRIPT" \
+            "$SCRIPT" "${args[@]}" 2>&1 | tee "$log" || failed=1
+          # On its own line, even after a migration killed halfway through one.
+          printf '\n::%s::\n' "$resume"
+
+          if [ -n "$failed" ]; then
+            hint=""
+            if [ "$DEPLOY_ENV" = "preview" ]; then
+              hint=" If this PR renamed, removed or edited a migration its preview already ran, close and reopen the PR to reset the database."
+            fi
+            echo "::error::The migration failed, so nothing was deployed.$hint"
+            exit 1
+          fi
+
+          while IFS= read -r line; do
+            echo "::warning::Database $line"
+          done < <(grep -E '^[a-z][a-z0-9_]*: skipped, ' "$log")
 
       # A secret, not --var: vars show in the dashboard and deployment logs.
       - name: Deploy
