@@ -63,12 +63,13 @@ const checkAuthMethods = (metadata: ServerMetadata) => {
 };
 
 // Picked per request: discovery needs the method before the metadata exists.
+// Post first: Basic form-encodes `-` as `%2D`, which Google does not decode.
 const createClientAuth = (clientSecret: string): ClientAuth => {
   const basic = ClientSecretBasic(clientSecret);
   const post = ClientSecretPost(clientSecret);
   return (metadata, client, body, headers) => {
-    const isBasic = getAuthMethods(metadata).includes("client_secret_basic");
-    (isBasic ? basic : post)(metadata, client, body, headers);
+    const isPost = getAuthMethods(metadata).includes("client_secret_post");
+    (isPost ? post : basic)(metadata, client, body, headers);
   };
 };
 

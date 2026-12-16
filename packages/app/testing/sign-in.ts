@@ -129,6 +129,7 @@ interface Issuer {
   clientId: string;
   clientSecret: string;
   authMethods: string[];
+  usedAuthMethods: string[];
   grants: Map<string, Grant>;
   keys: KeyPair;
   otherKeys: KeyPair;
@@ -150,10 +151,16 @@ const getMetadata = ({ issuer, authMethods }: Issuer) => {
 };
 
 const isClient = (issuer: Issuer, request: Request, body: URLSearchParams) => {
-  const [id, secret] = issuer.authMethods.includes("client_secret_basic")
-    ? readBasicAuth(request)
-    : [body.get("client_id"), body.get("client_secret")];
-  return id === issuer.clientId && secret === issuer.clientSecret;
+  const method = request.headers.has("Authorization")
+    ? "client_secret_basic"
+    : "client_secret_post";
+  issuer.usedAuthMethods.push(method);
+  const [id, secret] =
+    method === "client_secret_basic"
+      ? readBasicAuth(request)
+      : [body.get("client_id"), body.get("client_secret")];
+  const isAllowed = issuer.authMethods.includes(method);
+  return isAllowed && id === issuer.clientId && secret === issuer.clientSecret;
 };
 
 const signIdToken = async (issuer: Issuer, grant: Grant) => {
@@ -254,6 +261,7 @@ export const createTestIssuer = async ({
     clientId: "ygoma-client",
     clientSecret: "ygoma-secret",
     authMethods,
+    usedAuthMethods: [],
     grants: new Map(),
     keys,
     otherKeys,
@@ -265,6 +273,7 @@ export const createTestIssuer = async ({
     clientId: issuer.clientId,
     clientSecret: issuer.clientSecret,
     requestedPaths,
+    usedAuthMethods: issuer.usedAuthMethods,
     handle: createHandler(issuer, requestedPaths),
     authorize: createAuthorize(issuer),
     deny,

@@ -250,6 +250,21 @@ describe("a sign-in", () => {
     expect(response.status).toBe(303);
   });
 
+  it.each([
+    { methods: ["client_secret_basic"], used: "client_secret_basic" },
+    {
+      methods: ["client_secret_post", "client_secret_basic"],
+      used: "client_secret_post",
+    },
+  ])("authenticates with $used given $methods", async ({ methods, used }) => {
+    issuer = await createTestIssuer({ authMethods: methods });
+    setOidcEnv();
+    stubIssuer();
+    await signInAda(createBrowser());
+
+    expect(issuer.usedAuthMethods).toEqual([used]);
+  });
+
   it("shows the email, or nothing, of a user without a name", async () => {
     const browser = createBrowser();
     const authorizationUrl = await startSignIn(browser);
