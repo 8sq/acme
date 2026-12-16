@@ -220,7 +220,7 @@ jobs:
           name: ${{ inputs.app }}-${{ inputs.environment }}-build
           path: ${{ runner.temp }}/build
 
-      # `wrangler deploy` would create them too, but only after the migration.
+      # `wrangler deploy` would also create them, but after the migration.
       - name: Create databases
         id: databases
         env:
@@ -235,32 +235,53 @@ jobs:
           fi
 
           # Another Worker's name in the config means a wrong build.
+          config="$BUILD/server/wrangler.json"
           names=$(jq -r --arg pattern "\\A$WORKER-[a-z][a-z0-9_]*\\z" '
             (.d1_databases // [])[].database_name
             | if type == "string" and test($pattern) then . else error("unexpected D1 database name: \(.)") end
-          ' "$BUILD/server/wrangler.json")
+          ' "$config")
 
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database"
           response="$RUNNER_TEMP/response.json"
-          while IFS= read -r name; do
-            [ -n "$name" ] || continue
-
-            status=$(jq -n --arg name "$name" '{name: $name}' | curl --silent --show-error --retry 3 \
+          call() {
+            curl --silent --show-error --retry 3 \
               --output "$response" \
               --write-out '%{http_code}' \
               --header "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-              --json @- \
-              "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database")
+              "$@"
+          }
+
+          ids='{}'
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+
+            id=""
+            body=$(jq -n --arg name "$name" '{name: $name}')
+            status=$(call --json "$body" "$api")
             if [ "$status" = "200" ]; then
               echo "Created D1 database $name."
+              id=$(jq -r '.result.uuid // empty' "$response")
             # Cloudflare's "Database with name already exists".
             elif [ "$status" = "409" ] && jq -e 'any(.errors[]; .code == 7502)' "$response" > /dev/null; then
               echo "D1 database $name already exists."
-            else
-              echo "::error::Creating D1 database $name failed with status $status."
+              # The filter also matches longer names that contain this one.
+              status=$(call "$api?per_page=100&name=$name")
+              id=$(jq -r --arg name "$name" '.result[]? | select(.name == $name) | .uuid' "$response")
+            fi
+
+            if [ "$status" != "200" ] || [ -z "$id" ]; then
+              echo "::error::Creating or finding D1 database $name failed with status $status."
               cat "$response"
               exit 1
             fi
+            ids=$(jq --arg name "$name" --arg id "$id" '.[$name] = $id' <<< "$ids")
           done <<< "$names"
+
+          # By name alone, wrangler keeps the last deploy's id, even of a deleted database.
+          jq --argjson ids "$ids" '
+            if .d1_databases then .d1_databases |= map(.database_id = $ids[.database_name]) else . end
+          ' "$config" > "$RUNNER_TEMP/wrangler.json"
+          mv "$RUNNER_TEMP/wrangler.json" "$config"
 
           echo "has-migrations=true" >> "$GITHUB_OUTPUT"
 
