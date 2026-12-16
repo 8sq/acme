@@ -5,7 +5,7 @@ import { createD1Config } from "./d1.ts";
 import { checkDatabaseNames, createDatabasesPlugin } from "./databases.ts";
 import { createIdentityPlugin } from "./identity.ts";
 import { createMigratePlugin } from "./migrate.ts";
-import { createSsrPlugin } from "./ssr.ts";
+import { createServerEntryPlugin, createSsrPlugin } from "./ssr.ts";
 import { isWorkerd } from "./utils.ts";
 import { createVitestPlugins, skipUnderVitest } from "./vitest.ts";
 
@@ -34,6 +34,7 @@ const acme = ({ databases = [] }: Options = {}): PluginOption[] => {
   return [
     createIdentityPlugin(),
     createDatabasesPlugin(databases),
+    createServerEntryPlugin(),
     createMigratePlugin(databases),
     createSsrPlugin(),
     ...cloudflarePlugins.map((plugin) => skipUnderVitest(plugin)),

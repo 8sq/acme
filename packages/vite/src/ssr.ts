@@ -17,3 +17,35 @@ export const createSsrPlugin = (): Plugin => ({
     },
   }),
 });
+
+const serverEntryId = "virtual:acme/server";
+const resolvedServerEntryId = `\0${serverEntryId}`;
+
+// React Router exports `false` when the app allows no origins.
+const serverEntry = `
+import { runtime } from "@acme/app/server";
+import * as build from "virtual:react-router/server-build";
+
+export * from "virtual:react-router/server-build";
+
+const { publicOrigin } = runtime;
+export const allowedActionOrigins =
+  publicOrigin === null
+    ? build.allowedActionOrigins
+    : [...(build.allowedActionOrigins || []), new URL(publicOrigin).host];
+`;
+
+// Node sees http in `request.url` behind a TLS proxy, so React Router would
+// refuse every page post without PUBLIC_ORIGIN in its list.
+export const createServerEntryPlugin = (): Plugin => ({
+  name: "acme:server-entry",
+  apply: "build",
+  config: () => {
+    if (isWorkerd) return;
+
+    const build = { rolldownOptions: { input: { index: serverEntryId } } };
+    return { environments: { ssr: { build } } };
+  },
+  resolveId: (id) => (id === serverEntryId ? resolvedServerEntryId : null),
+  load: (id) => (id === resolvedServerEntryId ? serverEntry : null),
+});
