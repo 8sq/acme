@@ -12,12 +12,20 @@ export interface Step {
   direction: "up" | "down";
 }
 
-interface LeaseTiming {
+interface LockTiming {
   leaseSeconds: number;
   renewalMs: number;
+  waitMs: number;
+  pollMs: number;
 }
 
-const defaultTiming: LeaseTiming = { leaseSeconds: 60, renewalMs: 15_000 };
+// The wait outlasts a lease, so a killed run's lock expires within it.
+const defaultTiming: LockTiming = {
+  leaseSeconds: 60,
+  renewalMs: 15_000,
+  waitMs: 120_000,
+  pollMs: 2000,
+};
 
 const createLockTable = async (db: MigrationDb) => {
   await db.schema
@@ -28,6 +36,7 @@ const createLockTable = async (db: MigrationDb) => {
     .addColumn("expires_at", "integer")
     .addColumn("running_name", "varchar(255)")
     .addColumn("running_direction", "varchar(255)")
+    .addColumn("bookmark", "varchar(255)")
     .execute();
   await db
     .insertInto(lockTable)
@@ -36,7 +45,7 @@ const createLockTable = async (db: MigrationDb) => {
     .execute();
 };
 
-const describeStep = (step: Step) => {
+export const describeStep = (step: Step) => {
   const verb = step.direction === "up" ? "applying" : "reverting";
   return `${verb} ${step.name}`;
 };
@@ -50,7 +59,8 @@ const readRunningStep = (row: Record<string, unknown>) => {
 };
 
 // Compare-and-swap on the holder read, so two runs cannot both take it.
-const takeLock = async (
+// A stopped step stays recorded: this run can be killed before undoing it.
+const tryTakeLock = async (
   db: MigrationDb,
   holder: string,
   leaseSeconds: number,
@@ -58,35 +68,57 @@ const takeLock = async (
   const row = await db
     .selectFrom(lockTable)
     .select(["holder", "expires_at", "running_name", "running_direction"])
-    .select(now.as("now"))
+    .select(["bookmark", now.as("now")])
     .where("id", "=", lockRowId)
     .executeTakeFirstOrThrow();
   const runningStep = readRunningStep(row);
   const secondsLeft = Number(row.expires_at) - row.now;
   if (row.holder !== null && secondsLeft > 0) {
     const step = runningStep ? ` (${describeStep(runningStep)})` : "";
-    const message = `the migration lock is held by another run${step} for ${secondsLeft} more seconds, longer while that run renews it`;
-    throw new Error(message);
+    const refusal = `the migration lock is held by another run${step} for ${secondsLeft} more seconds, longer while that run renews it`;
+    return { refusal };
   }
 
   const result = await db
     .updateTable(lockTable)
-    .set({
-      holder,
-      expires_at: sql`unixepoch() + ${leaseSeconds}`,
-      running_name: null,
-      running_direction: null,
-    })
+    .set({ holder, expires_at: sql`unixepoch() + ${leaseSeconds}` })
     .where("id", "=", lockRowId)
     .where("holder", "is", row.holder)
     .where(sql`coalesce(expires_at, 0)`, "<=", now)
     .executeTakeFirst();
   if (result.numUpdatedRows !== 1n) {
-    throw new Error("the migration lock was taken by another run");
+    return { refusal: "the migration lock was taken by another run" };
   }
 
-  const isTakeover = row.holder !== null;
-  return { isTakeover, stoppedStep: isTakeover ? runningStep : undefined };
+  const stoppedBookmark =
+    typeof row.bookmark === "string" ? row.bookmark : undefined;
+  return {
+    isTakeover: row.holder !== null,
+    stoppedStep: runningStep,
+    stoppedBookmark,
+  };
+};
+
+const waitForLock = async (
+  db: MigrationDb,
+  holder: string,
+  { leaseSeconds, waitMs, pollMs }: LockTiming,
+) => {
+  const deadline = performance.now() + waitMs;
+  for (;;) {
+    // oxlint-disable-next-line no-await-in-loop -- one attempt at a time
+    const attempt = await tryTakeLock(db, holder, leaseSeconds);
+    if (attempt.refusal === undefined) return attempt;
+
+    if (performance.now() + pollMs > deadline) {
+      const message = `gave up after ${waitMs / 1000} seconds: ${attempt.refusal}`;
+      throw new Error(message);
+    }
+    // oxlint-disable-next-line no-await-in-loop -- one attempt at a time
+    await new Promise((resolve) => {
+      setTimeout(resolve, pollMs);
+    });
+  }
 };
 
 // True while `holder` still holds the lock.
@@ -95,6 +127,7 @@ const extendLease = async (
   holder: string,
   leaseSeconds: number,
   step?: Step | null,
+  bookmark?: string,
 ) => {
   const running =
     step === undefined
@@ -103,6 +136,7 @@ const extendLease = async (
           // Kysely leaves `undefined` columns unchanged.
           running_name: step?.name ?? null,
           running_direction: step?.direction ?? null,
+          bookmark: bookmark ?? null,
         };
   const result = await db
     .updateTable(lockTable)
@@ -121,7 +155,18 @@ const clearLock = async (db: MigrationDb, holder: string) => {
       expires_at: null,
       running_name: null,
       running_direction: null,
+      bookmark: null,
     })
+    .where("id", "=", lockRowId)
+    .where("holder", "=", holder)
+    .execute();
+};
+
+// Ends the lease but keeps the step, so the next run takes over and undoes it.
+const expireLock = async (db: MigrationDb, holder: string) => {
+  await db
+    .updateTable(lockTable)
+    .set({ expires_at: 0 })
     .where("id", "=", lockRowId)
     .where("holder", "=", holder)
     .execute();
@@ -130,7 +175,7 @@ const clearLock = async (db: MigrationDb, holder: string) => {
 const startRenewing = (
   database: string,
   holder: string,
-  { leaseSeconds, renewalMs }: LeaseTiming,
+  { leaseSeconds, renewalMs }: LockTiming,
   onLost: () => void,
 ) => {
   // Its own database: the run's queries would hold renewals back.
@@ -151,17 +196,13 @@ const startRenewing = (
   };
 };
 
-// A lease renewed until release(), so a killed run holds it only briefly.
-export const acquireD1Lock = async (
+const createHeldLock = (
   db: MigrationDb,
   database: string,
-  timing = defaultTiming,
+  holder: string,
+  timing: LockTiming,
 ) => {
   const { leaseSeconds } = timing;
-  await createLockTable(db);
-  const holder = crypto.randomUUID();
-  const { isTakeover, stoppedStep } = await takeLock(db, holder, leaseSeconds);
-
   let isLost = false;
   const stopRenewing = startRenewing(database, holder, timing, () => {
     isLost = true;
@@ -174,16 +215,18 @@ export const acquireD1Lock = async (
   };
 
   // Records the step in progress, or none, for a run that takes over.
-  const markStep = async (step: Step | null) => {
+  // `bookmark` is the state to restore if this run is killed in the step.
+  const markStep = async (step: Step | null, bookmark?: string) => {
     checkHeld();
-    isLost ||= !(await extendLease(db, holder, leaseSeconds, step));
+    isLost ||= !(await extendLease(db, holder, leaseSeconds, step, bookmark));
     checkHeld();
   };
 
   // A failed release never masks the run's outcome: the lease expires anyway.
-  const release = async () => {
+  const release = async (keepsStep = false) => {
     await stopRenewing();
-    await clearLock(db, holder).catch(() => undefined);
+    const releasing = keepsStep ? expireLock : clearLock;
+    await releasing(db, holder).catch(() => undefined);
   };
 
   // Asks D1: another run may have taken over since the last renewal.
@@ -197,5 +240,22 @@ export const acquireD1Lock = async (
     checkHeld();
   };
 
-  return { isTakeover, stoppedStep, markStep, confirmHeld, release };
+  return { markStep, confirmHeld, release };
+};
+
+// A lease renewed until release(), so a killed run holds it only briefly.
+export const acquireD1Lock = async (
+  db: MigrationDb,
+  database: string,
+  timing = defaultTiming,
+) => {
+  await createLockTable(db);
+  const holder = crypto.randomUUID();
+  const { isTakeover, stoppedStep, stoppedBookmark } = await waitForLock(
+    db,
+    holder,
+    timing,
+  );
+  const lock = createHeldLock(db, database, holder, timing);
+  return { isTakeover, stoppedStep, stoppedBookmark, ...lock };
 };

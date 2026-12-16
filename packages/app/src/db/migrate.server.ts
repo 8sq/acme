@@ -43,6 +43,7 @@ export type Migrations = Record<
  * `rebuilding` comes from `rebuildTable()`, inside a step.
  * `skipped` means a newer build ran first: `notInBuild` lists its migrations.
  * `lockTakenOver` means a D1 run stopped holding the lock, at `stoppedStep`.
+ * `restored` means that step was undone, back to before its run.
  * `restoreCommand` undoes a failed run's D1 changes that stayed applied.
  */
 export type MigrationEvent =
@@ -57,6 +58,7 @@ export type MigrationEvent =
   | { type: "rebuilding"; database: string; tables: readonly string[] }
   | { type: "skipped"; database: string; notInBuild: readonly string[] }
   | { type: "restorePoint"; database: string; bookmark: string }
+  | { type: "restored"; database: string; bookmark: string }
   | {
       type: "restoreCommand";
       database: string;
@@ -117,7 +119,8 @@ const parseMigrateArgs = (args: readonly string[]) => {
  * A failure rolls back every database.
  * Two names may share one SQLite or Postgres database, each with its history.
  * On D1, which has no transactions, steps already run stay applied, unless
- * `--d1-restore-on-failure` restores their Time Travel bookmark.
+ * `--d1-restore-on-failure` restores their Time Travel bookmark. A D1 run
+ * after one killed mid-step needs that flag, or the restore done by hand.
  *
  * @param args `[<target>] [--db <name>] [--d1-restore-on-failure]`. A target
  * is a name, `XX_YYYY`, `XX` or `none`.
@@ -171,6 +174,9 @@ const getNotice = (event: MigrationEvent) => {
   }
   if (event.type === "restorePoint") {
     return `restore point ${event.bookmark}`;
+  }
+  if (event.type === "restored") {
+    return `restored ${event.bookmark}, from before that run`;
   }
   if (event.type === "restoreCommand") {
     const { reason, command } = event;

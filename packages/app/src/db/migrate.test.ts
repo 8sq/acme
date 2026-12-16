@@ -49,6 +49,13 @@ const auditMigrations: Migrations = {
   "00_0001_entry": createTableMigration("entry"),
 };
 
+const impatientTiming = {
+  leaseSeconds: 60,
+  renewalMs: 15_000,
+  waitMs: 300,
+  pollMs: 100,
+};
+
 const migrations = { default: defaultMigrations, audit: auditMigrations };
 
 // Postgres checks the deferred foreign key at commit, so the commit fails.
@@ -590,31 +597,55 @@ describe("migrate", () => {
     },
   );
 
-  it.runIf(!isD1)(
-    "waits for a concurrent run, then finds it done",
-    async () => {
-      const runs = [migrate(migrations, []), migrate(migrations, [])];
-      await expect(Promise.all(runs)).resolves.toBeDefined();
+  it("waits for a concurrent run, then finds it done", async () => {
+    const runs = [migrate(migrations, []), migrate(migrations, [])];
+    await expect(Promise.all(runs)).resolves.toBeDefined();
 
-      expect(await getTables("audit")).toEqual(["entry"]);
+    expect(await getTables("audit")).toEqual(["entry"]);
+  }, 15_000);
+
+  it.runIf(isD1)("gives up on a held lock, naming its step", async () => {
+    const db = getDb("default");
+    const lock = await acquireD1Lock(db, "default");
+    await lock.markStep({ name: "00_0001_widget", direction: "up" });
+    const second = acquireD1Lock(db, "default", impatientTiming);
+
+    await expect(second).rejects.toThrow(
+      /^gave up after 0.3 seconds: the migration lock is held by another run \(applying 00_0001_widget\)/u,
+    );
+    await lock.release();
+  });
+
+  it.runIf(isD1)("hands a kept step to the next run", async () => {
+    const db = getDb("default");
+    const step = { name: "00_0001_widget", direction: "up" } as const;
+    const first = await acquireD1Lock(db, "default");
+    await first.markStep(step, "bookmark");
+    await first.release(true);
+    // Killed before undoing it: the step must outlive this run too.
+    const second = await acquireD1Lock(db, "default");
+    await second.release(true);
+    const third = await acquireD1Lock(db, "default");
+    await third.release();
+    const fourth = await acquireD1Lock(db, "default");
+    await fourth.release();
+
+    const stopped = { stoppedStep: step, stoppedBookmark: "bookmark" };
+    expect(second).toMatchObject({ isTakeover: true, ...stopped });
+    expect(third).toMatchObject({ isTakeover: true, ...stopped });
+    expect(fourth.isTakeover).toBe(false);
+    expect(fourth.stoppedStep).toBeUndefined();
+  });
+
+  it.runIf(database === "sqlite")(
+    "leaves the app's busy timeout as it was",
+    async () => {
+      await migrate(migrations, []);
+      const pragma = sql`pragma busy_timeout`.execute(getDb("default"));
+
+      expect((await pragma).rows).toEqual([{ timeout: 5000 }]);
     },
   );
-
-  it.runIf(isD1)("refuses a run while another holds the lock", async () => {
-    const runs = [migrate(migrations, []), migrate(migrations, [])];
-    const outcomes = await Promise.allSettled(runs);
-
-    const statuses = outcomes.map((outcome) => outcome.status).toSorted();
-    expect(statuses).toEqual(["fulfilled", "rejected"]);
-    const refused = outcomes.find((outcome) => outcome.status === "rejected");
-    const error = refused?.reason as Error;
-    expect(error.cause).toHaveProperty(
-      "message",
-      expect.stringMatching(
-        /^the migration lock (is held|was taken) by another run/u,
-      ),
-    );
-  });
 
   it.runIf(isD1)("takes over an expired lock, naming its step", async () => {
     await migrate(migrations, ["00_0001", "--db", "default"]);
@@ -636,7 +667,7 @@ describe("migrate", () => {
   it.runIf(isD1)("renews its lease while running", async () => {
     const db = getDb("default");
     // Whole seconds on D1's clock, so a lease shorter than 2 s can lapse.
-    const timing = { leaseSeconds: 2, renewalMs: 200 };
+    const timing = { ...impatientTiming, leaseSeconds: 2, renewalMs: 200 };
     const lock = await acquireD1Lock(db, "default", timing);
     await new Promise((resolve) => {
       setTimeout(resolve, 3500);

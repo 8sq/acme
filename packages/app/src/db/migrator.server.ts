@@ -1,5 +1,10 @@
 import type { ControlledTransaction } from "kysely";
-import { acquireD1Lock, type Step } from "./d1-lock.server.ts";
+import type { acquireD1Lock, Step } from "./d1-lock.server.ts";
+import {
+  acquireCleanLock,
+  releaseD1Locks,
+  restoreD1,
+} from "./d1-recovery.server.ts";
 import { createRestorePoint, getDb, getDbKind } from "#runtime/db";
 import { compareMigrationNames } from "@acme/shared/rules";
 import { sql } from "kysely";
@@ -17,7 +22,7 @@ import {
 import { findSharedDatabases } from "./shared-database.server.ts";
 import { getSteps, getTargetCount } from "./version-check.server.ts";
 
-type Report = (event: MigrationEvent) => void;
+export type Report = (event: MigrationEvent) => void;
 // D1 records the step in its lock row, for a run that takes over.
 type MarkStep = (step: Step | null) => Promise<void>;
 
@@ -25,7 +30,7 @@ type D1Lock = Awaited<ReturnType<typeof acquireD1Lock>>;
 type RestorePoint = NonNullable<Awaited<ReturnType<typeof createRestorePoint>>>;
 
 // `targetCount` is how many migrations, in name order, stay applied.
-interface DatabaseRun {
+export interface DatabaseRun {
   database: string;
   migrations: Migrations;
   targetCount: number;
@@ -38,6 +43,10 @@ interface DatabaseRun {
   isCommitted: boolean;
   isRestored: boolean;
   restoreError?: unknown;
+  // A D1 step stopped halfway and is not undone yet.
+  hasStoppedStep: boolean;
+  // Set once its busy timeout is raised.
+  sqliteDb?: MigrationDb;
 }
 
 const runSteps = async (
@@ -91,16 +100,34 @@ const lockPostgres = async (db: MigrationDb) => {
   await sql`set local lock_timeout to default`.execute(db);
 };
 
+// Postgres's lock_timeout above, for SQLite's only lock.
+const sqliteLockTimeoutMs = 3_600_000;
+// better-sqlite3's default, which the app's connections use.
+const sqliteDefaultTimeoutMs = 5000;
+
+const setSqliteTimeout = async (db: MigrationDb, timeoutMs: number) => {
+  await sql`pragma busy_timeout = ${sql.lit(timeoutMs)}`.execute(db);
+};
+
+const resetSqliteTimeouts = async (databaseRuns: readonly DatabaseRun[]) => {
+  for (const { sqliteDb } of databaseRuns) {
+    if (sqliteDb === undefined) continue;
+
+    // oxlint-disable-next-line no-await-in-loop -- one database at a time
+    await setSqliteTimeout(sqliteDb, sqliteDefaultTimeoutMs);
+  }
+};
+
 // Locks stay held until the run ends: no run migrates under a restore.
 // The bookmark comes after the lock, so a restore keeps the lock held.
-const runD1 = async (db: MigrationDb, run: DatabaseRun, report: Report) => {
+const runD1 = async (
+  db: MigrationDb,
+  run: DatabaseRun,
+  report: Report,
+  restoreOnFailure: boolean,
+) => {
   const { database } = run;
-  const lock = await acquireD1Lock(db, database);
-  run.d1Lock = lock;
-  if (lock.isTakeover) {
-    report({ type: "lockTakenOver", database, stoppedStep: lock.stoppedStep });
-  }
-
+  const lock = await acquireCleanLock(db, run, report, restoreOnFailure);
   const restorePoint = await createRestorePoint(database);
   if (restorePoint !== null) {
     run.restorePoint = restorePoint;
@@ -108,7 +135,9 @@ const runD1 = async (db: MigrationDb, run: DatabaseRun, report: Report) => {
     report({ type: "restorePoint", database, bookmark });
   }
 
-  await runSteps(db, run, report, lock.markStep);
+  await runSteps(db, run, report, (step) => {
+    return lock.markStep(step, step ? restorePoint?.bookmark : undefined);
+  });
   run.isCommitted = true;
 };
 
@@ -118,6 +147,7 @@ const migrateUncommitted = async (
   run: DatabaseRun,
   host: DatabaseRun | undefined,
   report: Report,
+  restoreOnFailure: boolean,
 ) => {
   if (host?.transaction !== undefined) {
     run.transaction = host.transaction;
@@ -126,16 +156,21 @@ const migrateUncommitted = async (
   }
 
   const db = getDb(run.database);
+  const kind: string = getDbKind(db);
+  if (kind === "sqlite") {
+    await setSqliteTimeout(db, sqliteLockTimeoutMs);
+    run.sqliteDb = db;
+  }
   await createMigrationTable(db);
   if (!db.getExecutor().adapter.supportsTransactionalDdl) {
-    await runD1(db, run, report);
+    await runD1(db, run, report, restoreOnFailure);
     return;
   }
 
   const transaction = await db.startTransaction().execute();
   run.transaction = transaction;
   // SQLite needs no lock: its driver starts transactions `begin immediate`.
-  if (getDbKind(db) === "postgres") await lockPostgres(transaction);
+  if (kind === "postgres") await lockPostgres(transaction);
   await runSteps(transaction, run, report);
 };
 
@@ -163,31 +198,6 @@ const rollBack = async (databaseRuns: readonly DatabaseRun[]) => {
       .rollback()
       .execute()
       .catch(() => undefined);
-  }
-};
-
-// Only while its lock is held: a restore would erase another run's changes.
-const restoreD1 = async (databaseRuns: readonly DatabaseRun[]) => {
-  for (const run of databaseRuns) {
-    const { restorePoint, d1Lock } = run;
-    if (restorePoint === undefined || !run.hasSteps) continue;
-
-    try {
-      // oxlint-disable-next-line no-await-in-loop -- one database at a time
-      await d1Lock?.confirmHeld();
-      // oxlint-disable-next-line no-await-in-loop -- one database at a time
-      await restorePoint.restore();
-      run.isRestored = true;
-    } catch (error) {
-      run.restoreError = error;
-    }
-  }
-};
-
-const releaseD1Locks = async (databaseRuns: readonly DatabaseRun[]) => {
-  for (const { d1Lock } of databaseRuns) {
-    // oxlint-disable-next-line no-await-in-loop -- one database at a time
-    await d1Lock?.release();
   }
 };
 
@@ -228,6 +238,7 @@ const createDatabaseRun = (
     hasSteps: false,
     isCommitted: false,
     isRestored: false,
+    hasStoppedStep: false,
   };
 };
 
@@ -253,7 +264,7 @@ export const migrateDatabases = async (
       const hostName = hostNames.get(run.database);
       const host = databaseRuns.find(({ database }) => database === hostName);
       // oxlint-disable-next-line no-await-in-loop -- one database at a time
-      await migrateUncommitted(run, host, report);
+      await migrateUncommitted(run, host, report, restoreOnFailure);
     }
     isCommitting = true;
     for (const run of databaseRuns) {
@@ -277,6 +288,7 @@ export const migrateDatabases = async (
     throw new Error(message, { cause: error });
   } finally {
     await releaseD1Locks(databaseRuns);
+    await resetSqliteTimeouts(databaseRuns);
     reportOutcomes(databaseRuns, report, hasFailed);
   }
 };

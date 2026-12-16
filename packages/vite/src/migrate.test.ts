@@ -31,7 +31,7 @@ interface Run {
   stderr: string;
 }
 
-const runCommand = (
+const startCommand = (
   command: string,
   args: string[],
   options: { cwd?: string; env?: Record<string, string> },
@@ -52,11 +52,16 @@ const runCommand = (
   child.stderr.on("data", (chunk: Buffer) => {
     stderr += chunk.toString();
   });
-  return new Promise<Run>((resolve) => {
+  const exiting = new Promise<Run>((resolve) => {
     child.on("close", (code) => {
       resolve({ code, stdout, stderr });
     });
   });
+  return { child, exiting };
+};
+
+const runCommand = (...command: Parameters<typeof startCommand>) => {
+  return startCommand(...command).exiting;
 };
 
 const workerdEnv = { BUILD_TARGET: "workerd", ACME_WORKER_NAME: "fixture" };
@@ -397,17 +402,22 @@ describe.runIf(postgresUrl)("migrate.js on one Postgres database", () => {
   });
 });
 
-describe("migrate.js on sqlite with a lock held past the busy timeout", () => {
-  it("exits 1 naming the lock", async () => {
+describe("migrate.js on sqlite with a lock held past the default", () => {
+  it("waits, then migrates", async () => {
     const env = createSqliteEnv();
     await runMigrate(env, ["none", "--db", "default"]);
     const commitOtherRun = await startOtherRun(env.DEFAULT_DATABASE_URL);
-    const run = await runMigrate(env, ["--db", "default"]);
+    const running = runMigrate(env, ["--db", "default"]);
+    // better-sqlite3 gives up after 5 s by default.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 7000);
+    });
     await commitOtherRun();
+    const run = await running;
 
-    expect(run.code).toBe(1);
-    expect(run.stderr).toContain("database is locked");
-  }, 15_000);
+    expect(run).toMatchObject({ code: 0, stderr: "" });
+    expect(run.stdout).toContain("default: persisted\n");
+  }, 20_000);
 });
 
 // Just what the plugin's config hook reads: no build, so no imports to resolve.
@@ -517,8 +527,115 @@ describe("migrate.js on D1, copied out of a workerd build", () => {
     return server.getSqlite(name).prepare(query).get();
   };
 
+  // Killed after D1 created `gizmo`, before the run could record it.
+  const killMidStep = async () => {
+    await runD1Migrate(server.env, ["none", "--db", "default"]);
+    // Leases end at once, in bookmarks too, instead of after 60 s.
+    server.getSqlite("fixture-default").exec(`
+      create trigger end_lease after update of expires_at on migration_lock
+      when new.expires_at > 0
+      begin
+        update migration_lock set expires_at = 0;
+      end`);
+    const stalling = server.stallAt("fixture-default", 'create table "gizmo"');
+    const { child, exiting } = startCommand(
+      process.execPath,
+      [d1Script, "--db", "default"],
+      { cwd: d1Directory, env: server.env },
+    );
+    await stalling;
+    child.kill("SIGKILL");
+    await exiting;
+  };
+
+  const setLock = (assignments: string) => {
+    const update = `update migration_lock set ${assignments}`;
+    server.getSqlite("fixture-default").exec(update);
+  };
+
   afterEach(async () => {
     await server.close();
+  });
+
+  it("waits for a held lock, then migrates", async () => {
+    server = await startD1RestServer(databaseNames);
+    await runD1Migrate(server.env, ["none", "--db", "default"]);
+    setLock("holder = 'other-run', expires_at = unixepoch() + 60");
+    const running = runD1Migrate(server.env, ["--db", "default"]);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1500);
+    });
+    const tablesWhileHeld = getD1Tables("fixture-default");
+    setLock("holder = null, expires_at = null");
+    const run = await running;
+
+    expect(tablesWhileHeld).toEqual([]);
+    expect(run).toMatchObject({ code: 0, stderr: "" });
+    expect(getD1Tables("fixture-default")).toContain("gizmo");
+  }, 15_000);
+
+  it("restores a run killed mid-step, then completes", async () => {
+    server = await startD1RestServer(databaseNames);
+    await killMidStep();
+    const args = ["--db", "default", "--d1-restore-on-failure"];
+    const run = await runD1Migrate(server.env, args);
+
+    expect(run).toMatchObject({ code: 0, stderr: "" });
+    expect(getOutputLines(run)).toEqual([
+      "default: took over the expired lock of a run, which stopped while applying 01_0001_create_gizmo",
+      "default: restored <bookmark>, from before that run",
+      "default: took over the expired lock of a run",
+      "default: restore point <bookmark>",
+      "default: applying 00_0001_create_widget... done!",
+      "default: applying 00_0002_create_gadget... done!",
+      "default: applying 01_0001_create_gizmo... done!",
+      "default: persisted",
+    ]);
+    expect(getLockHolder("fixture-default")).toEqual({ holder: null });
+  });
+
+  it("refuses a run killed mid-step without the flag, every time", async () => {
+    server = await startD1RestServer(databaseNames);
+    await killMidStep();
+    const runs = [
+      await runD1Migrate(server.env, ["--db", "default"]),
+      await runD1Migrate(server.env, ["--db", "default"]),
+    ];
+
+    for (const run of runs) {
+      expect(run.code).toBe(1);
+      expect(run.stderr).toMatch(
+        /a run stopped while applying 01_0001_create_gizmo, leaving it half applied; .* run: wrangler d1 time-travel restore fixture-default --bookmark=\d{8}-/u,
+      );
+    }
+    expect(getD1Tables("fixture-default")).toContain("gizmo");
+  });
+
+  it("leaves a killed run to the next one when its restore fails", async () => {
+    server = await startD1RestServer(databaseNames);
+    await killMidStep();
+    server.breakRestore("fixture-default");
+    const args = ["--db", "default", "--d1-restore-on-failure"];
+    const failed = await runD1Migrate(server.env, args);
+    server.fixRestore("fixture-default");
+    const run = await runD1Migrate(server.env, args);
+
+    expect(failed.code).toBe(1);
+    expect(failed.stderr).toContain("Invalid property: bookmark");
+    expect(run).toMatchObject({ code: 0, stderr: "" });
+  });
+
+  it("continues after a run killed once its step was recorded", async () => {
+    server = await startD1RestServer(databaseNames);
+    await runD1Migrate(server.env, ["--db", "default"]);
+    setLock(
+      "holder = 'killed', expires_at = 0, running_name = '01_0001_create_gizmo', running_direction = 'up', bookmark = 'unused'",
+    );
+    const run = await runD1Migrate(server.env, ["--db", "default"]);
+
+    expect(run).toMatchObject({ code: 0, stderr: "" });
+    expect(run.stdout).not.toContain("restored");
+    expect(getD1Tables("fixture-default")).toContain("gizmo");
   });
 
   it("migrates every database to its latest, then back", async () => {

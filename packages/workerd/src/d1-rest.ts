@@ -89,14 +89,20 @@ const readBookmark = (body: Record<string, unknown>) => {
 };
 
 /**
- * A Time Travel bookmark of the database now, and how to restore it.
+ * A Time Travel bookmark of the database, and how to restore it.
  *
  * A restore overwrites every write made since, the app's included.
+ *
+ * @param knownBookmark Defaults to a new bookmark of the current state.
  */
-export const createRestorePoint = async (name: string) => {
+export const createRestorePoint = async (
+  name: string,
+  knownBookmark?: string,
+) => {
   const { apiToken, databaseName, databaseUrl } = await getLocation(name);
   const bookmarkUrl = `${databaseUrl}/time_travel/bookmark`;
-  const bookmark = readBookmark(await requestApi(bookmarkUrl, apiToken));
+  const bookmark =
+    knownBookmark ?? readBookmark(await requestApi(bookmarkUrl, apiToken));
   const command = `wrangler d1 time-travel restore ${databaseName} --bookmark=${bookmark}`;
   const restore = async () => {
     const restoreUrl = new URL(`${databaseUrl}/time_travel/restore`);
