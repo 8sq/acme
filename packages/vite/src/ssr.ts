@@ -1,4 +1,5 @@
-import type { Plugin } from "vite";
+import path from "node:path";
+import { loadEnv, type Plugin } from "vite";
 import { isWorkerd } from "./utils.ts";
 
 // Unset or empty means localhost; a container sets 0.0.0.0 to be reachable.
@@ -49,3 +50,35 @@ export const createServerEntryPlugin = (): Plugin => ({
   resolveId: (id) => (id === serverEntryId ? resolvedServerEntryId : null),
   load: (id) => (id === resolvedServerEntryId ? serverEntry : null),
 });
+
+// Vite itself gives the server only VITE_* names, in import.meta.env.
+export const createEnvFilesPlugin = (): Plugin => ({
+  name: "acme:env-files",
+  apply: "serve",
+  config: ({ root = "", envDir }, { mode }) => {
+    if (envDir === false) return;
+
+    const envPath = path.resolve(root, envDir ?? "");
+    const fileEnv = loadEnv(mode, envPath, "");
+    for (const [name, value] of Object.entries(fileEnv)) {
+      process.env[name] ??= value;
+    }
+  },
+});
+
+// loadEnvFile never overwrites a variable: the most specific file goes first,
+// and a variable set before the run wins over every file.
+export const createEnvFilesModule = (envPath: string) => `
+import { loadEnvFile } from "node:process";
+import { pathToFileURL } from "node:url";
+
+const directory = new URL(${JSON.stringify(envPath)}, pathToFileURL(process.argv[1]));
+const mode = process.env.NODE_ENV === "production" ? "production" : "development";
+for (const file of [\`.env.\${mode}.local\`, \`.env.\${mode}\`, ".env.local", ".env"]) {
+  try {
+    loadEnvFile(new URL(file, directory));
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
+`;
