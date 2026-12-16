@@ -190,7 +190,7 @@ describe("migrate", () => {
   });
 
   // A migration applied twice throws: its table already exists.
-  it("does nothing when up to date", async () => {
+  it("only reports each database up to date when it is", async () => {
     await migrate(migrations, []);
     const events: MigrationEvent[] = [];
     const running = migrate(migrations, [], (event) => {
@@ -198,7 +198,10 @@ describe("migrate", () => {
     });
 
     await expect(running).resolves.toBeUndefined();
-    expect(events).toEqual([]);
+    expect(events).toEqual([
+      { type: "upToDate", database: "default" },
+      { type: "upToDate", database: "audit" },
+    ]);
   });
 
   it("limits a run to --db", async () => {

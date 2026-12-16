@@ -364,7 +364,8 @@ describe.each(backends)(
 
       expect(await runMigrate(shared)).toEqual({
         code: 0,
-        stdout: "",
+        stdout:
+          "default: migrations up to date\naudit: migrations up to date\n",
         stderr: "",
       });
       const revert = await runMigrate(shared, ["none", "--db", "audit"]);
@@ -981,7 +982,11 @@ describe("migrate.js --local in a workerd build", () => {
       "default: persisted",
       "audit: persisted",
     ]);
-    expect(rerun).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(rerun).toEqual({
+      code: 0,
+      stdout: "default: migrations up to date\naudit: migrations up to date\n",
+      stderr: "",
+    });
     expect(revert).toMatchObject({ code: 0, stderr: "" });
     expect(kept.code).toBe(0);
     expect(dropped.code).toBe(1);
