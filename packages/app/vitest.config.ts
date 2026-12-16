@@ -4,11 +4,15 @@ import {
   type TestProjectInlineConfiguration,
 } from "vitest/config";
 
-const include = ["src/db/**/*.test.ts"];
+const serverTests = "src/server/**/*.test.ts";
+// Every other test runs once per database.
+const include = ["src/**/*.test.ts"];
+const exclude = [serverTests];
 // What @acme/vite stamps in an app.
 const define = {
   __ACME_DATABASES__: JSON.stringify(["default", "audit"]),
   __ACME_APP_MAJOR__: "1",
+  __ACME_DEV_SERVER__: "true",
 };
 const postgresUrl = process.env.ACME_TEST_POSTGRES_URL;
 
@@ -20,6 +24,7 @@ const postgres: TestProjectInlineConfiguration[] = postgresUrl
         test: {
           name: "node:postgres",
           include,
+          exclude,
           globalSetup: ["testing/postgres-cleanup.ts"],
           setupFiles: ["testing/postgres-database.ts"],
           provide: { database: "postgres" },
@@ -31,12 +36,13 @@ const postgres: TestProjectInlineConfiguration[] = postgresUrl
 export default defineConfig({
   test: {
     projects: [
-      { test: { name: "node", include: ["src/server/**/*.test.ts"] } },
+      { test: { name: "node", include: [serverTests] } },
       {
         define,
         test: {
           name: "node:sqlite",
           include,
+          exclude,
           // Each connection to `:memory:` opens its own database.
           env: {
             DEFAULT_DATABASE_URL: "sqlite::memory:",
@@ -56,7 +62,12 @@ export default defineConfig({
             },
           }),
         ],
-        test: { name: "workerd:d1", include, provide: { database: "d1" } },
+        test: {
+          name: "workerd:d1",
+          include,
+          exclude,
+          provide: { database: "d1" },
+        },
       },
       ...postgres,
     ],

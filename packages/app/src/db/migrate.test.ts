@@ -15,6 +15,7 @@ import { acquireD1Lock } from "./d1-lock.server.ts";
 const database = inject("database");
 const isD1 = database === "d1";
 const databases = ["default", "audit"];
+const migrationTables = ["migrations", "migration_lock"];
 
 const createTableMigration = (table: string) => {
   return {
@@ -78,14 +79,13 @@ const createEmptyMigrations = (names: readonly string[]) => {
 
 const insertApplied = async (name: string) => {
   const timestamp = new Date().toISOString();
-  const insert = sql`insert into acme_migration (database, name, timestamp) values ('default', ${name}, ${timestamp})`;
+  const insert = sql`insert into migrations (database, name, timestamp) values ('default', ${name}, ${timestamp})`;
   await insert.execute(getDb("default"));
 };
 
 const resetDatabases = async () => {
   const tables = ["widget", "gadget", "gizmo", "entry", "broken", "hotfix"];
   const deferredTables = ["child", "parent"];
-  const migrationTables = ["acme_migration", "acme_migration_lock"];
   for (const name of databases) {
     for (const table of [...tables, ...deferredTables, ...migrationTables]) {
       // oxlint-disable-next-line no-await-in-loop
@@ -98,7 +98,7 @@ const getTables = async (name: string) => {
   const tables = await getDb(name).introspection.getTables();
   return tables
     .map((table) => table.name)
-    .filter((table) => !table.startsWith("acme_"))
+    .filter((table) => !migrationTables.includes(table))
     .toSorted();
 };
 
@@ -110,6 +110,20 @@ describe("migrate", () => {
 
     expect(await getTables("default")).toEqual(["gadget", "gizmo", "widget"]);
     expect(await getTables("audit")).toEqual(["entry"]);
+  });
+
+  it("runs nothing on another tool's migrations table", async () => {
+    const db = getDb("default");
+    await sql`create table migrations (id integer primary key, timestamp integer, name text)`.execute(
+      db,
+    );
+    const running = migrate(migrations, ["--db", "default"]);
+
+    await expect(running).rejects.toHaveProperty(
+      "cause.message",
+      'cannot use the table "migrations": another tool may have created it',
+    );
+    expect(await getTables("default")).toEqual([]);
   });
 
   it("reports each step before and after it runs, then persisted", async () => {
@@ -434,7 +448,7 @@ describe("migrate", () => {
     );
     await migrate({ default: recording }, []);
     const timestamp = "2000-01-01T00:00:00.000Z";
-    const backdate = sql`update acme_migration set timestamp = ${timestamp} where name = ${"01_0001_gizmo"}`;
+    const backdate = sql`update migrations set timestamp = ${timestamp} where name = ${"01_0001_gizmo"}`;
     await backdate.execute(getDb("default"));
     await migrate({ default: recording }, ["none", "--db", "default"]);
 
@@ -526,9 +540,7 @@ describe("migrate", () => {
       await migrate(laterBuild, [target, "--db", "default"]);
 
       const applied = await sql<{ name: string }>`
-        select name from acme_migration order by name`.execute(
-        getDb("default"),
-      );
+        select name from migrations order by name`.execute(getDb("default"));
       expect(applied.rows.map(({ name }) => name)).toEqual(names);
       expect(message.includes("dropping their data")).toBe(names.length === 0);
       await expect(migrate(build, [])).resolves.toBeUndefined();
@@ -565,7 +577,7 @@ describe("migrate", () => {
     "refuses $name late, hotfix: $isHotfix",
     async ({ name, isHotfix, last }) => {
       await migrate(migrations, [last, "--db", "default"]);
-      const unapply = sql`delete from acme_migration where name = ${name}`;
+      const unapply = sql`delete from migrations where name = ${name}`;
       await unapply.execute(getDb("default"));
       const late = { ...createTableMigration("late"), hotfix: isHotfix };
       const lateMigrations = { ...defaultMigrations, [name]: late };
@@ -606,7 +618,7 @@ describe("migrate", () => {
 
   it.runIf(isD1)("takes over an expired lock, naming its step", async () => {
     await migrate(migrations, ["00_0001", "--db", "default"]);
-    const expire = sql`update acme_migration_lock set holder = 'killed', expires_at = unixepoch() - 1, running_name = '00_0002_gadget', running_direction = 'up'`;
+    const expire = sql`update migration_lock set holder = 'killed', expires_at = unixepoch() - 1, running_name = '00_0002_gadget', running_direction = 'up'`;
     await expire.execute(getDb("default"));
     const events: MigrationEvent[] = [];
     await migrate(migrations, ["--db", "default"], (event) => {
@@ -640,7 +652,7 @@ describe("migrate", () => {
   it.runIf(isD1)("stops at the next step once its lock is lost", async () => {
     const db = getDb("default");
     const lock = await acquireD1Lock(db, "default");
-    await sql`update acme_migration_lock set holder = 'other'`.execute(db);
+    await sql`update migration_lock set holder = 'other'`.execute(db);
 
     const step = { name: "00_0001_widget", direction: "up" } as const;
     await expect(lock.markStep(step)).rejects.toThrow(

@@ -2,7 +2,7 @@ import { getDb } from "#runtime/db";
 import { sql } from "kysely";
 import type { MigrationDb } from "./migrate.server.ts";
 
-const lockTable = "acme_migration_lock";
+const lockTable = "migration_lock";
 const lockRowId = "migration_lock";
 // D1's clock, not each runner's: runners with skewed clocks still agree.
 const now = sql<number>`unixepoch()`;

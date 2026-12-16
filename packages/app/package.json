@@ -17,6 +17,8 @@
   "exports": {
     "./server": "./src/server/index.server.ts",
     "./router": "./src/router/index.ts",
+    "./auth": "./src/auth/index.server.ts",
+    "./auth/migrations": "./src/auth/migrations.server.ts",
     "./db": "./src/db/index.server.ts",
     "./migrate": "./src/db/migrate.server.ts"
   },

@@ -21,6 +21,7 @@ const reactRouterPath = path.join(
   "../node_modules/.bin/react-router",
 );
 const postgresUrl = process.env.ACME_TEST_POSTGRES_URL;
+const migrationTables = new Set(["migrations", "migration_lock"]);
 // The advisory lock id migrate.js takes on Postgres.
 const postgresLockId = "5077236158559334355";
 
@@ -103,7 +104,7 @@ const getTables = async (url: string) => {
     database.close();
     return rows
       .map((row) => row.name)
-      .filter((name) => !name.startsWith("acme_"))
+      .filter((name) => !migrationTables.has(name))
       .toSorted();
   }
 
@@ -114,7 +115,7 @@ const getTables = async (url: string) => {
   await client.end();
   return rows
     .map((row) => row.tablename)
-    .filter((name) => !name.startsWith("acme_"))
+    .filter((name) => !migrationTables.has(name))
     .toSorted();
 };
 
@@ -123,7 +124,7 @@ const getTables = async (url: string) => {
 const startOtherRun = async (url: string) => {
   const statements = [
     "create table widget (id integer primary key)",
-    "insert into acme_migration (database, name, timestamp) values ('default', '00_0001_create_widget', '2026-10-29T00:00:00.000Z')",
+    "insert into migrations (database, name, timestamp) values ('default', '00_0001_create_widget', '2026-10-29T00:00:00.000Z')",
   ];
   if (url.startsWith("sqlite:")) {
     const database = new Database(url.slice("sqlite:".length));
@@ -282,7 +283,7 @@ describe.each(backends)("migrate.js on $name", ({ createEnv }) => {
     },
   ])("exits $code with $name applied", async ({ name, code, output }) => {
     await runMigrate(env, ["--db", "default"]);
-    const insert = `insert into acme_migration (database, name, timestamp) values ('default', '${name}', '')`;
+    const insert = `insert into migrations (database, name, timestamp) values ('default', '${name}', '')`;
     await runStatement(env.DEFAULT_DATABASE_URL, insert);
     const run = await runMigrate(env, ["--db", "default"]);
 
@@ -331,7 +332,7 @@ describe.each(backends)(
       await runStatement(url, "create table entry (id integer primary key)");
       await runStatement(
         url,
-        "insert into acme_migration (database, name, timestamp) values ('audit', '00_0001_create_entry', '')",
+        "insert into migrations (database, name, timestamp) values ('audit', '00_0001_create_entry', '')",
       );
 
       expect(await runMigrate(shared)).toEqual({
@@ -495,7 +496,7 @@ describe("migrate.js on D1, copied out of a workerd build", () => {
     }[];
     return rows
       .map((row) => row.name)
-      .filter((table) => !table.startsWith("acme_"))
+      .filter((table) => !migrationTables.has(table))
       .toSorted();
   };
 
@@ -512,7 +513,7 @@ describe("migrate.js on D1, copied out of a workerd build", () => {
   };
 
   const getLockHolder = (name: string) => {
-    const query = "select holder from acme_migration_lock";
+    const query = "select holder from migration_lock";
     return server.getSqlite(name).prepare(query).get();
   };
 
@@ -596,10 +597,10 @@ describe("migrate.js on D1, copied out of a workerd build", () => {
     // Takes over as our last step ends, before any renewal can notice.
     server.getSqlite("fixture-default").exec(`
       create table other_run (id integer);
-      create trigger take_over after update on acme_migration_lock
+      create trigger take_over after update on migration_lock
       when new.running_name is null and old.running_name = '01_0001_create_gizmo'
       begin
-        update acme_migration_lock set holder = 'other-run';
+        update migration_lock set holder = 'other-run';
         insert into other_run values (1);
       end`);
     const run = await runD1Migrate(server.env, ["--d1-restore-on-failure"]);
