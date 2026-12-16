@@ -32,6 +32,7 @@ export const readAll = batch;
 // Time Travel is reachable only over REST, outside a Worker.
 export const createRestorePoint = (
   _name: string,
+  _knownBookmark?: string,
 ): Promise<{
   bookmark: string;
   command: string;

@@ -66,6 +66,7 @@ interface FakeDatabase {
   isRestoreBroken: boolean;
   lastAnswered?: string;
   isMuted: boolean;
+  stall?: { sql: string; onStall: () => void };
 }
 
 // Same 59-character shape as D1's, which its restore checks.
@@ -140,6 +141,13 @@ const queryDatabase = async (
       queries.some((query) => query.sql.includes(lastAnswered));
     const runAll = () => queries.map((query) => runQuery(sqlite, query));
     const result = sqlite.transaction(runAll)();
+    const { stall } = database;
+    if (stall && queries.some((query) => query.sql.includes(stall.sql))) {
+      delete database.stall;
+      stall.onStall();
+      return;
+    }
+
     reply(response, 200, { success: true, errors: [], result });
   } catch (error) {
     fail(response, 400, error instanceof Error ? error.message : "error");
@@ -189,6 +197,26 @@ const createDatabase = (name: string): FakeDatabase => {
   };
 };
 
+const createFaults = (findDatabase: (name: string) => FakeDatabase) => {
+  const breakRestore = (name: string) => {
+    findDatabase(name).isRestoreBroken = true;
+  };
+  const fixRestore = (name: string) => {
+    findDatabase(name).isRestoreBroken = false;
+  };
+  // Queries after the one containing `lastAnswered` lose their connection.
+  const muteAfter = (name: string, lastAnswered: string) => {
+    findDatabase(name).lastAnswered = lastAnswered;
+  };
+  // Runs the first query containing `sql` without answering it.
+  const stallAt = (name: string, sql: string) => {
+    return new Promise<void>((resolve) => {
+      findDatabase(name).stall = { sql, onStall: resolve };
+    });
+  };
+  return { breakRestore, fixRestore, muteAfter, stallAt };
+};
+
 // D1's REST API on SQLite, as far as migrate.js calls it.
 // Decoys have names containing the real ones, so a lookup must match exactly.
 export const startD1RestServer = async (names: readonly string[]) => {
@@ -217,18 +245,11 @@ export const startD1RestServer = async (names: readonly string[]) => {
     return database;
   };
   const getSqlite = (name: string) => findDatabase(name).sqlite;
-  const breakRestore = (name: string) => {
-    findDatabase(name).isRestoreBroken = true;
-  };
-  // Queries after the one containing `lastAnswered` lose their connection.
-  const muteAfter = (name: string, lastAnswered: string) => {
-    findDatabase(name).lastAnswered = lastAnswered;
-  };
   const close = async () => {
     await new Promise((resolve) => {
       server.close(resolve);
     });
     for (const { sqlite } of databases) sqlite.close();
   };
-  return { env, getSqlite, breakRestore, muteAfter, close };
+  return { env, getSqlite, ...createFaults(findDatabase), close };
 };
