@@ -50,8 +50,8 @@ const startServer = async (env: object) => {
 const waitUntilListening = async ({
   child,
   getOutput,
-}: Awaited<ReturnType<typeof startServer>>) => {
-  while (!getOutput().includes("http://localhost:")) {
+}: ReturnType<typeof start>) => {
+  while (!/http:\/\/(?:localhost|127\.0\.0\.1):/u.test(getOutput())) {
     if (child.exitCode !== null) throw new Error(getOutput());
     // oxlint-disable-next-line no-await-in-loop
     await new Promise((resolve) => {
@@ -210,4 +210,33 @@ describe("an invalid PUBLIC_ORIGIN", () => {
     expect(getOutput()).toContain("PUBLIC_ORIGIN must be");
     expect(getOutput()).not.toContain("http://localhost:");
   });
+});
+
+describe("the dev server", () => {
+  it.each([publicOrigin, "ygoma.test"])(
+    "ignores PUBLIC_ORIGIN=%s",
+    async (value) => {
+      const port = await findFreePort();
+      const flags = ["--port", String(port), "--strictPort"];
+      const server = start(["react-router", "dev", ...flags], {
+        NODE_ENV: "development",
+        // By default Vite may listen on ::1 alone, which post() may not try.
+        DEVSERVER_HOST: "127.0.0.1",
+        PUBLIC_ORIGIN: value,
+      });
+      const closing = once(server.child, "close");
+      try {
+        await waitUntilListening(server);
+        const host = `localhost:${port}`;
+        const headers = { Host: host, Origin: `http://${host}` };
+        const statuses = await postToEach(port, headers);
+
+        expect(statuses).toEqual([200, 200, 200, 200, 200, 200]);
+      } finally {
+        server.child.kill();
+        await closing;
+      }
+    },
+    30_000,
+  );
 });
