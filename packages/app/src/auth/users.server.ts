@@ -1,13 +1,18 @@
 import { type Kysely, sql } from "kysely";
 import { batch, getDb } from "../db/index.server.ts";
 
+/**
+ * The `users` table, for an app to list in `Databases` and join to.
+ */
+export interface UserTable {
+  id: string;
+  name: string | null;
+  email: string | null;
+  created_at: string;
+}
+
 interface AuthTables {
-  users: {
-    id: string;
-    name: string | null;
-    email: string | null;
-    created_at: string;
-  };
+  users: UserTable;
   logins: { provider: string; subject: string; user_id: string };
   sessions: {
     id: string;

@@ -1,7 +1,8 @@
 import { batch } from "../db/index.server.ts";
 import { getAuthDb, type User } from "./users.server.ts";
 
-const sessionSeconds = 30 * 24 * 60 * 60;
+const daySeconds = 24 * 60 * 60;
+const sessionSeconds = 30 * daySeconds;
 // Bounds the work of one sign-in; the next ones delete the rest.
 const maxExpiredDeletes = 100;
 
@@ -14,6 +15,15 @@ const serializeCookie = (value: string, maxAge: number) => {
   const attributes = `Max-Age=${maxAge}; Path=/; HttpOnly; SameSite=Lax`;
   const cookie = `${getCookieName()}=${value}; ${attributes}`;
   return import.meta.env.DEV ? cookie : `${cookie}; Secure`;
+};
+
+export const setsSessionCookie = (headers: Headers) => {
+  const prefix = `${getCookieName()}=`;
+  return headers.getSetCookie().some((cookie) => cookie.startsWith(prefix));
+};
+
+const getExpiry = (now: Date) => {
+  return new Date(now.getTime() + sessionSeconds * 1000).toISOString();
 };
 
 const createToken = () => {
@@ -76,6 +86,26 @@ export const findSession = async (
   return { id, expiresAt, user };
 };
 
+// Renews once a day at most. Returns the `Set-Cookie` value, or null.
+export const renewSession = async (
+  request: Request,
+  { id, expiresAt }: Session,
+) => {
+  const now = new Date();
+  const secondsLeft = (Date.parse(expiresAt) - now.getTime()) / 1000;
+  const token = readToken(request);
+  if (token === null || secondsLeft >= sessionSeconds - daySeconds) return null;
+
+  // Never brings back a session that was signed out or expired meanwhile.
+  const { numUpdatedRows } = await getAuthDb()
+    .updateTable("sessions")
+    .set({ expires_at: getExpiry(now) })
+    .where("id", "=", id)
+    .where("expires_at", ">", now.toISOString())
+    .executeTakeFirstOrThrow();
+  return numUpdatedRows === 0n ? null : serializeCookie(token, sessionSeconds);
+};
+
 // Outside the sign-in's batch: on Postgres, concurrent sign-ins deleting the
 // same rows would run out of retries and fail.
 const deleteExpiredSessions = async (now: Date) => {
@@ -102,20 +132,21 @@ const deleteExpiredSessions = async (now: Date) => {
 /**
  * Starts a session, ending the one the request carried.
  *
+ * Redirect afterwards: `getUser()` may keep its answer for this request.
+ *
  * @returns The `Set-Cookie` value.
  */
 export const signIn = async (request: Request, userId: string) => {
   const db = getAuthDb();
   const token = createToken();
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + sessionSeconds * 1000);
   const insertSession = db
     .insertInto("sessions")
     .values({
       id: await hashToken(token),
       user_id: userId,
       created_at: now.toISOString(),
-      expires_at: expiresAt.toISOString(),
+      expires_at: getExpiry(now),
     })
     .compile();
   // Matches no row when the request carries no token.
@@ -130,6 +161,8 @@ export const signIn = async (request: Request, userId: string) => {
 
 /**
  * Ends the session the request carries, if any.
+ *
+ * Redirect afterwards: `getUser()` may keep its answer for this request.
  *
  * @returns The `Set-Cookie` value that clears the cookie.
  */
