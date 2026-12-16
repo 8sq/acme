@@ -119,8 +119,8 @@ const parseMigrateArgs = (args: readonly string[]) => {
  * A failure rolls back every database.
  * Two names may share one SQLite or Postgres database, each with its history.
  * On D1, which has no transactions, steps already run stay applied, unless
- * `--d1-restore-on-failure` restores their Time Travel bookmark. A D1 run
- * after one killed mid-step needs that flag, or the restore done by hand.
+ * `--d1-restore-on-failure` restores their Time Travel bookmark. Without it,
+ * D1 runs are refused after one stopped mid-step, until that step is undone.
  *
  * @param args `[<target>] [--db <name>] [--d1-restore-on-failure]`. A target
  * is a name, `XX_YYYY`, `XX` or `none`.

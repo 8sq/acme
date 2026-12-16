@@ -43,7 +43,7 @@ export interface DatabaseRun {
   isCommitted: boolean;
   isRestored: boolean;
   restoreError?: unknown;
-  // A D1 step stopped halfway and is not undone yet.
+  // An earlier D1 run stopped halfway through a step that is not undone yet.
   hasStoppedStep: boolean;
   // Set once its busy timeout is raised.
   sqliteDb?: MigrationDb;
@@ -83,10 +83,10 @@ const runSteps = async (
       report({ ...step, status: "failed" });
       throw error;
     }
+    delete run.running;
     report({ ...step, status: "done" });
   }
   await markStep(null);
-  delete run.running;
 };
 
 // Not Kysely's lock id: its migrators on the same database would block ours.

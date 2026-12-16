@@ -14,7 +14,7 @@ const isStepRecorded = async (
   return applied.includes(step.name) === (step.direction === "up");
 };
 
-// The lock, with any half-applied step of a killed run undone first.
+// The lock, with any step an earlier run left half applied undone first.
 export const acquireCleanLock = async (
   db: MigrationDb,
   run: DatabaseRun,
@@ -42,7 +42,7 @@ export const acquireCleanLock = async (
 
   const { bookmark, command } = restorePoint;
   if (!restoreOnFailure) {
-    const message = `a run stopped while ${describeStep(stoppedStep)}, leaving it half applied; to undo every write since that run started, run: ${command}`;
+    const message = `a run stopped while ${describeStep(stoppedStep)}, leaving it half applied; to undo every write since that run started, run: ${command}; or repair it by hand, then set running_name to null in migration_lock`;
     throw new Error(message);
   }
 
@@ -69,14 +69,15 @@ export const restoreD1 = async (databaseRuns: readonly DatabaseRun[]) => {
       run.isRestored = true;
     } catch (error) {
       run.restoreError = error;
-      run.hasStoppedStep = run.running !== undefined;
     }
   }
 };
 
 export const releaseD1Locks = async (databaseRuns: readonly DatabaseRun[]) => {
-  for (const { d1Lock, hasStoppedStep } of databaseRuns) {
+  for (const run of databaseRuns) {
+    const hasFailedStep = run.running !== undefined && !run.isRestored;
+    const keepsStep = run.hasStoppedStep || hasFailedStep;
     // oxlint-disable-next-line no-await-in-loop -- one database at a time
-    await d1Lock?.release(hasStoppedStep);
+    await run.d1Lock?.release(keepsStep);
   }
 };

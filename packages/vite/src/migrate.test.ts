@@ -611,6 +611,25 @@ describe("migrate.js on D1, copied out of a workerd build", () => {
     expect(getD1Tables("fixture-default")).toContain("gizmo");
   });
 
+  it("refuses to repeat a step that failed, until repaired", async () => {
+    server = await startD1RestServer(databaseNames);
+    failAudit();
+    const args = ["--db", "audit"];
+    const failed = await runD1Migrate(server.env, args);
+    const audit = server.getSqlite("fixture-audit");
+    audit.exec("drop table entry");
+    const refused = await runD1Migrate(server.env, args);
+    audit.exec("update migration_lock set running_name = null");
+    const repaired = await runD1Migrate(server.env, args);
+
+    expect(failed.code).toBe(1);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(
+      "a run stopped while applying 00_0001_create_entry, leaving it half applied",
+    );
+    expect(repaired).toMatchObject({ code: 0, stderr: "" });
+  });
+
   it("leaves a killed run to the next one when its restore fails", async () => {
     server = await startD1RestServer(databaseNames);
     await killMidStep();

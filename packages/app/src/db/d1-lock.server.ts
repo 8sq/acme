@@ -84,7 +84,8 @@ const tryTakeLock = async (
     .set({ holder, expires_at: sql`unixepoch() + ${leaseSeconds}` })
     .where("id", "=", lockRowId)
     .where("holder", "is", row.holder)
-    .where(sql`coalesce(expires_at, 0)`, "<=", now)
+    // A restore puts an earlier holder back, with an earlier lease and step.
+    .where("expires_at", "is", row.expires_at)
     .executeTakeFirst();
   if (result.numUpdatedRows !== 1n) {
     return { refusal: "the migration lock was taken by another run" };
