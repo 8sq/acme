@@ -60,6 +60,9 @@ const runSteps = async (
   const check = { ...run, appMajor: __ACME_APP_MAJOR__ };
   const { steps, notInBuild } = getSteps(check, applied);
   if (notInBuild.length > 0) report({ type: "skipped", database, notInBuild });
+  if (steps.length === 0 && notInBuild.length === 0) {
+    report({ type: "upToDate", database });
+  }
   setRebuildListener(db, (tables) => {
     report({ type: "rebuilding", database, tables });
   });

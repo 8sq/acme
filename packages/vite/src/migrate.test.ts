@@ -364,7 +364,8 @@ describe.each(backends)(
 
       expect(await runMigrate(shared)).toEqual({
         code: 0,
-        stdout: "",
+        stdout:
+          "default: migrations up to date\naudit: migrations up to date\n",
         stderr: "",
       });
       const revert = await runMigrate(shared, ["none", "--db", "audit"]);
@@ -419,6 +420,79 @@ describe.runIf(postgresUrl)("migrate.js on one Postgres database", () => {
     const auditUrl = `${url}?application_name=audit`;
     const env = { DEFAULT_DATABASE_URL: url, AUDIT_DATABASE_URL: auditUrl };
     const run = await runMigrate(env);
+
+    expect(run).toMatchObject({ code: 0, stderr: "" });
+  });
+});
+
+describe("migrate.js with .env files in the app", () => {
+  const envFiles = [
+    ".env",
+    ".env.local",
+    ".env.development",
+    ".env.development.local",
+    ".env.production",
+  ];
+  const noEnv = {
+    DEFAULT_DATABASE_URL: undefined,
+    AUDIT_DATABASE_URL: undefined,
+    NODE_ENV: undefined,
+  } as unknown as Record<string, string>;
+  const badEnv = "DEFAULT_DATABASE_URL=postgres://invalid.test/x";
+
+  const writeEnvFile = (file: string, env: Record<string, string>) => {
+    const lines = Object.entries(env).map(([name, value]) => {
+      return `${name}=${value}`;
+    });
+    writeFileSync(path.join(fixturePath, file), lines.join("\n"));
+  };
+
+  afterEach(() => {
+    for (const file of envFiles)
+      rmSync(path.join(fixturePath, file), { force: true });
+  });
+
+  it("loads them before any other module runs", () => {
+    const script = path.join(fixturePath, "build/server/migrate.js");
+    const code = readFileSync(script, "utf8");
+    const staticImports = code.match(/^import .*$/gmu) ?? [];
+
+    expect(staticImports.every((line) => line.includes('"node:'))).toBe(true);
+    expect(code).toMatch(/loadEnvFile[\s\S]*await import\("\.\/assets\//u);
+  });
+
+  it("reads them, run from any directory", async () => {
+    writeEnvFile(".env.local", createSqliteEnv());
+    const run = await runMigrate(noEnv, ["--db", "audit"]);
+
+    expect(run).toMatchObject({ code: 0, stderr: "" });
+  });
+
+  it("lets a variable set for the run win over every file", async () => {
+    writeFileSync(path.join(fixturePath, ".env.development.local"), badEnv);
+    const run = await runMigrate({ ...noEnv, ...createSqliteEnv() }, [
+      "--db",
+      "default",
+    ]);
+
+    expect(run).toMatchObject({ code: 0, stderr: "" });
+  });
+
+  it("lets the more specific file win", async () => {
+    writeFileSync(path.join(fixturePath, ".env"), badEnv);
+    writeFileSync(path.join(fixturePath, ".env.local"), badEnv);
+    writeFileSync(path.join(fixturePath, ".env.development"), badEnv);
+    writeEnvFile(".env.development.local", createSqliteEnv());
+    const run = await runMigrate(noEnv, ["--db", "default"]);
+
+    expect(run).toMatchObject({ code: 0, stderr: "" });
+  });
+
+  it("reads .env.production, not .env.development, in production", async () => {
+    writeFileSync(path.join(fixturePath, ".env.development"), badEnv);
+    writeEnvFile(".env.production", createSqliteEnv());
+    const env = { ...noEnv, NODE_ENV: "production" };
+    const run = await runMigrate(env, ["--db", "default"]);
 
     expect(run).toMatchObject({ code: 0, stderr: "" });
   });
@@ -908,7 +982,11 @@ describe("migrate.js --local in a workerd build", () => {
       "default: persisted",
       "audit: persisted",
     ]);
-    expect(rerun).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(rerun).toEqual({
+      code: 0,
+      stdout: "default: migrations up to date\naudit: migrations up to date\n",
+      stderr: "",
+    });
     expect(revert).toMatchObject({ code: 0, stderr: "" });
     expect(kept.code).toBe(0);
     expect(dropped.code).toBe(1);

@@ -10,6 +10,7 @@ import {
   type Session,
   setsSessionCookie,
 } from "./sessions.server.ts";
+import { getSilentRedirect } from "./silent.server.ts";
 import type { User } from "./users.server.ts";
 
 interface SessionLookup {
@@ -20,6 +21,26 @@ interface SessionLookup {
 
 const lookupContext = createContext<SessionLookup | null>(null);
 
+const getLookup = (
+  context: Readonly<RouterContextProvider>,
+  caller: string,
+) => {
+  const lookup = context.get(lookupContext);
+  if (lookup === null) {
+    throw new Error(`${caller} needs authMiddleware on the root route`);
+  }
+
+  return lookup;
+};
+
+// authMiddleware's cross-site check keeps other sites from posting to routes.
+export const checkAuthMiddleware = (
+  context: Readonly<RouterContextProvider>,
+  route: string,
+) => {
+  getLookup(context, route);
+};
+
 /**
  * The signed-in user, or null. Queries once per request, on the first call.
  *
@@ -29,10 +50,7 @@ const lookupContext = createContext<SessionLookup | null>(null);
 export const getUser = async (
   context: Readonly<RouterContextProvider>,
 ): Promise<User | null> => {
-  const lookup = context.get(lookupContext);
-  if (lookup === null) {
-    throw new Error("getUser() needs authMiddleware on the root route");
-  }
+  const lookup = getLookup(context, "getUser()");
   if (lookup.session === undefined && lookup.isClosed) {
     const message =
       "the first getUser() came after the loaders and actions returned";
@@ -101,6 +119,9 @@ export const authMiddleware: MiddlewareFunction<Response> = async (
 
   const lookup: SessionLookup = { request, isClosed: false };
   context.set(lookupContext, lookup);
+  const silentRedirect = await getSilentRedirect(request);
+  if (silentRedirect) return silentRedirect;
+
   // Rejects when a later middleware throws an error on a resource route.
   const response = await next().finally(() => {
     lookup.isClosed = true;

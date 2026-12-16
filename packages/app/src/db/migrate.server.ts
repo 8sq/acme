@@ -42,6 +42,7 @@ export type Migrations = Record<
  * Steps inside a transaction are only kept once `persisted` follows.
  * `rebuilding` comes from `rebuildTable()`, inside a step.
  * `skipped` means a newer build ran first: `notInBuild` lists its migrations.
+ * `upToDate` means the database needed no step.
  * `lockTakenOver` means a D1 run stopped holding the lock, at `stoppedStep`.
  * `restored` means that step was undone, back to before its run.
  * `restoreCommand` undoes a failed run's D1 changes that stayed applied.
@@ -54,7 +55,7 @@ export type MigrationEvent =
       direction: "up" | "down";
       status: "running" | "done" | "failed";
     }
-  | { type: "persisted" | "rolledBack"; database: string }
+  | { type: "persisted" | "rolledBack" | "upToDate"; database: string }
   | { type: "rebuilding"; database: string; tables: readonly string[] }
   | { type: "skipped"; database: string; notInBuild: readonly string[] }
   | { type: "restorePoint"; database: string; bookmark: string }
@@ -169,6 +170,7 @@ const hasColors = (args: readonly string[]) => {
 
 // The events printed as one uncolored line.
 const getNotice = (event: MigrationEvent) => {
+  if (event.type === "upToDate") return "migrations up to date";
   if (event.type === "skipped") {
     return `skipped, a newer build applied ${event.notInBuild.join(", ")}`;
   }

@@ -26,6 +26,7 @@ catalog:
   isbot: "5.2.5"
   kysely: "0.29.9"
   kysely-cloudflare: "0.2.0"
+  openid-client: "6.9.1"
   oxfmt: "0.74.0"
   oxlint: "1.89.0"
   oxlint-tsgolint: "7.0.2005"

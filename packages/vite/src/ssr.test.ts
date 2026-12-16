@@ -212,6 +212,43 @@ describe("an invalid PUBLIC_ORIGIN", () => {
   });
 });
 
+describe("an invalid auth config", () => {
+  it.each([
+    {
+      env: { AUTH_GOOGLE_CLIENT_ID: "id", PUBLIC_ORIGIN: publicOrigin },
+      problem: "AUTH_GOOGLE_CLIENT_SECRET is missing",
+    },
+    {
+      env: { AUTH_GOOGLE_CLIENT_ID: "id", AUTH_GOOGLE_CLIENT_SECRET: "secret" },
+      problem: "PUBLIC_ORIGIN is needed beside AUTH_* providers",
+    },
+    {
+      env: { ACME_TEST_LOGIN: "enabled" },
+      problem: "ACME_TEST_LOGIN works on Node in the dev server only",
+    },
+  ])("stops the start: $problem", async ({ env, problem }) => {
+    const { child, getOutput } = await startServer(env);
+    await once(child, "close");
+
+    expect(child.exitCode).toBe(1);
+    expect(getOutput()).toContain(problem);
+    expect(getOutput()).not.toContain("http://localhost:");
+  });
+
+  it("lets a valid one start", async () => {
+    const server = await startServer({
+      AUTH_GOOGLE_CLIENT_ID: "id",
+      AUTH_GOOGLE_CLIENT_SECRET: "secret",
+      PUBLIC_ORIGIN: publicOrigin,
+    });
+    try {
+      await expect(waitUntilListening(server)).resolves.toBeUndefined();
+    } finally {
+      server.child.kill();
+    }
+  });
+});
+
 describe("the dev server", () => {
   it.each([publicOrigin, "ygoma.test"])(
     "ignores PUBLIC_ORIGIN=%s",

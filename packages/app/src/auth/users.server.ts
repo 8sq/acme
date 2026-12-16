@@ -98,3 +98,14 @@ export const findOrCreateUser = async (login: Login): Promise<User> => {
 
   return user;
 };
+
+// Never creates: a silent sign-in must not make an account.
+export const findUserId = async ({ provider, subject }: Login) => {
+  const row = await getAuthDb()
+    .selectFrom("logins")
+    .select("user_id")
+    .where("provider", "=", provider)
+    .where("subject", "=", subject)
+    .executeTakeFirst();
+  return row?.user_id ?? null;
+};

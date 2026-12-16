@@ -32,6 +32,9 @@ EXPOSE 3000
 # Behind an HTTPS proxy, set PUBLIC_ORIGIN to the address browsers use, such as
 # https://yugioh.ma. Page forms sent from any other address answer 400.
 # Without authMiddleware, posts from http:// on that same host still pass.
+# Sign-in, beside PUBLIC_ORIGIN: AUTH_GOOGLE_CLIENT_ID and _CLIENT_SECRET, or for
+# a self-hosted OpenID provider AUTH_OIDC_CLIENT_ID, _CLIENT_SECRET, _ISSUER.
+# Renaming them, or swapping the provider behind an issuer, makes new accounts.
 
 # Through node: the slim image has neither curl nor wget.
 # Plain /_health, not ?full: liveness must not mark a degraded app unhealthy.

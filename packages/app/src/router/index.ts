@@ -12,6 +12,26 @@ const acmeRoutes: RouteConfigEntry[] = [
     path: "_health",
     file: getRouteFile("../server/routes/health.ts"),
   },
+  {
+    id: "acme/auth/start",
+    path: "auth/:provider/start",
+    file: getRouteFile("../auth/routes/start.ts"),
+  },
+  {
+    id: "acme/auth/callback",
+    path: "auth/:provider/callback",
+    file: getRouteFile("../auth/routes/callback.ts"),
+  },
+  {
+    id: "acme/auth/sign-out",
+    path: "auth/sign-out",
+    file: getRouteFile("../auth/routes/sign-out.ts"),
+  },
+  {
+    id: "acme/auth/test",
+    path: "auth/:name",
+    file: getRouteFile("../auth/routes/test-login.ts"),
+  },
 ];
 
 export const defineRoutes = (

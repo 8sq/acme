@@ -6,4 +6,8 @@ const publicOrigin = __ACME_DEV_SERVER__
   ? null
   : parsePublicOrigin(process.env.PUBLIC_ORIGIN);
 
-export const runtime = { name: "node", publicOrigin };
+export const runtime = {
+  name: "node",
+  publicOrigin,
+  env: process.env as Record<string, unknown>,
+};

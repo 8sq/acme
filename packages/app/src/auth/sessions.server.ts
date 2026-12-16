@@ -7,18 +7,37 @@ const sessionSeconds = 30 * daySeconds;
 const maxExpiredDeletes = 100;
 
 // The dev server only: phones on the LAN and Safari refuse `Secure` on http.
-const getCookieName = () => {
-  return __ACME_DEV_SERVER__ ? "session" : "__Host-session";
+const getCookieName = (name: string) => {
+  return __ACME_DEV_SERVER__ ? name : `__Host-${name}`;
 };
 
-const serializeCookie = (value: string, maxAge: number) => {
+export const serializeCookie = (
+  name: string,
+  value: string,
+  maxAge: number,
+) => {
   const attributes = `Max-Age=${maxAge}; Path=/; HttpOnly; SameSite=Lax`;
-  const cookie = `${getCookieName()}=${value}; ${attributes}`;
+  const cookie = `${getCookieName(name)}=${value}; ${attributes}`;
   return __ACME_DEV_SERVER__ ? cookie : `${cookie}; Secure`;
 };
 
+export const readCookieValues = (request: Request, name: string) => {
+  const prefix = `${getCookieName(name)}=`;
+  const cookies = (request.headers.get("Cookie") ?? "").split(";");
+  return cookies
+    .map((cookie) => cookie.trim())
+    .filter((cookie) => cookie.startsWith(prefix))
+    .map((cookie) => cookie.slice(prefix.length));
+};
+
+export const countCookies = (request: Request, namePrefix: string) => {
+  const prefix = getCookieName(namePrefix);
+  const cookies = (request.headers.get("Cookie") ?? "").split(";");
+  return cookies.filter((cookie) => cookie.trim().startsWith(prefix)).length;
+};
+
 export const setsSessionCookie = (headers: Headers) => {
-  const prefix = `${getCookieName()}=`;
+  const prefix = `${getCookieName("session")}=`;
   return headers.getSetCookie().some((cookie) => cookie.startsWith(prefix));
 };
 
@@ -26,7 +45,7 @@ const getExpiry = (now: Date) => {
   return new Date(now.getTime() + sessionSeconds * 1000).toISOString();
 };
 
-const createToken = () => {
+export const createToken = () => {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   const base64 = btoa(String.fromCodePoint(...bytes));
   return base64.replaceAll("+", "-").replaceAll("/", "_").replace("=", "");
@@ -34,12 +53,7 @@ const createToken = () => {
 
 // Null unless the request carries exactly one well-formed token.
 const readToken = (request: Request) => {
-  const prefix = `${getCookieName()}=`;
-  const cookies = (request.headers.get("Cookie") ?? "").split(";");
-  const values = cookies
-    .map((cookie) => cookie.trim())
-    .filter((cookie) => cookie.startsWith(prefix))
-    .map((cookie) => cookie.slice(prefix.length));
+  const values = readCookieValues(request, "session");
   const [token] = values;
   if (token === undefined || values.length > 1) return null;
 
@@ -103,7 +117,9 @@ export const renewSession = async (
     .where("id", "=", id)
     .where("expires_at", ">", now.toISOString())
     .executeTakeFirstOrThrow();
-  return numUpdatedRows === 0n ? null : serializeCookie(token, sessionSeconds);
+  return numUpdatedRows === 0n
+    ? null
+    : serializeCookie("session", token, sessionSeconds);
 };
 
 // Outside the sign-in's batch: on Postgres, concurrent sign-ins deleting the
@@ -156,7 +172,7 @@ export const signIn = async (request: Request, userId: string) => {
     .compile();
   await batch(db, [insertSession, deletePrevious]);
   await deleteExpiredSessions(now);
-  return serializeCookie(token, sessionSeconds);
+  return serializeCookie("session", token, sessionSeconds);
 };
 
 /**
@@ -172,5 +188,5 @@ export const signOut = async (request: Request) => {
     await getAuthDb().deleteFrom("sessions").where("id", "=", id).execute();
   }
 
-  return serializeCookie("", 0);
+  return serializeCookie("session", "", 0);
 };

@@ -14,19 +14,44 @@ import {
   readAppMajor,
   readMigrations,
 } from "./migrations.ts";
+import { createEnvFilesModule } from "./ssr.ts";
 import { isWorkerd } from "./utils.ts";
 
 const migrateEntryId = "virtual:acme/migrate";
 const resolvedMigrateEntryId = `\0${migrateEntryId}`;
+const migrateMainId = "virtual:acme/migrate-main";
+const resolvedMigrateMainId = `\0${migrateMainId}`;
+const envFilesId = "virtual:acme/migrate-env-files";
+const resolvedEnvFilesId = `\0${envFilesId}`;
 const appDbModule = "@acme/app/db";
 
-const createMigrateEntry = (migrations: DatabaseMigrations) => {
+const createMigrateMain = (migrations: DatabaseMigrations) => {
   const { imports, record } = createMigrationImports(migrations);
   return [
     'import { runMigrateScript } from "@acme/app/migrate";',
     ...imports,
     `await runMigrateScript(${record});`,
   ].join("\n");
+};
+
+// Static imports of shared chunks would run before the env files load.
+const createMigrateEntry = (hasEnvFiles: boolean) => {
+  return hasEnvFiles
+    ? `import "${envFilesId}";\nawait import("${migrateMainId}");`
+    : `import "${migrateMainId}";`;
+};
+
+const virtualIds = new Map(
+  [migrateEntryId, migrateMainId, envFilesId].map((id) => [id, `\0${id}`]),
+);
+
+const resolveVirtualId = (id: string) => virtualIds.get(id) ?? null;
+
+// Relative to migrate.js, so the build can move as a whole.
+const getEnvPath = (root: string, outDir: string, envDir: string) => {
+  const from = path.resolve(root, outDir);
+  const envPath = path.relative(from, path.resolve(root, envDir));
+  return `${envPath.split(path.sep).join("/") || "."}/`;
 };
 
 // `towardTarget` maps each module to its next import on the way to the target.
@@ -167,7 +192,7 @@ const buildD1Migrate = async (
     load: (id) => {
       if (id !== resolvedMigrateEntryId) return;
 
-      return createMigrateEntry(migrations);
+      return createMigrateMain(migrations);
     },
     async buildEnd() {
       await checkMigrationImports(this, root, migrations);
@@ -198,15 +223,37 @@ const buildD1Migrate = async (
   });
 };
 
+interface MigrateBuild {
+  root: string;
+  outDir: string;
+  envDir: string | false;
+  migrations: DatabaseMigrations | undefined;
+}
+
+// Node only: the D1 build runs in CI, beside nothing but its secrets.
+const loadVirtualModule = (id: string, build: MigrateBuild) => {
+  const { root, outDir, envDir, migrations } = build;
+  if (!migrations) return;
+
+  const hasEnvFiles = envDir !== false;
+  if (id === resolvedMigrateEntryId) return createMigrateEntry(hasEnvFiles);
+  if (id === resolvedMigrateMainId) return createMigrateMain(migrations);
+  if (id !== resolvedEnvFilesId || envDir === false) return;
+
+  return createEnvFilesModule(getEnvPath(root, outDir, envDir));
+};
+
 // A second server entry, so code shared with the app lands in shared chunks.
 export const createMigratePlugin = (databases: readonly string[]): Plugin => {
   let root = "";
+  let envDir: string | false = "";
   let migrations: DatabaseMigrations | undefined;
   return {
     name: "acme:migrate",
     apply: "build",
     config: (config) => {
       root = path.resolve(config.root ?? "");
+      envDir = config.envDir ?? "";
       migrations = readMigrations(root, databases);
       if (!migrations || isWorkerd) return;
 
@@ -225,11 +272,10 @@ export const createMigratePlugin = (databases: readonly string[]): Plugin => {
         return { build: { rolldownOptions: { output } } };
       },
     },
-    resolveId: (id) => (id === migrateEntryId ? resolvedMigrateEntryId : null),
-    load: (id) => {
-      if (id !== resolvedMigrateEntryId || !migrations) return;
-
-      return createMigrateEntry(migrations);
+    resolveId: resolveVirtualId,
+    load(id) {
+      const { outDir } = this.environment.config.build;
+      return loadVirtualModule(id, { root, outDir, envDir, migrations });
     },
     async buildEnd() {
       if (this.environment.name !== "ssr" || !migrations || isWorkerd) return;
