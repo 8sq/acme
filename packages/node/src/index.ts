@@ -1,6 +1,9 @@
+/// <reference path="./globals.d.ts" />
 import { parsePublicOrigin } from "./public-origin.ts";
 
-export const runtime = {
-  name: "node",
-  publicOrigin: parsePublicOrigin(process.env.PUBLIC_ORIGIN),
-};
+// The dev server has no proxy in front, so a leftover setting must not apply.
+const publicOrigin = __ACME_DEV_SERVER__
+  ? null
+  : parsePublicOrigin(process.env.PUBLIC_ORIGIN);
+
+export const runtime = { name: "node", publicOrigin };
