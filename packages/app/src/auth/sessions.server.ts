@@ -30,6 +30,12 @@ export const readCookieValues = (request: Request, name: string) => {
     .map((cookie) => cookie.slice(prefix.length));
 };
 
+export const countCookies = (request: Request, namePrefix: string) => {
+  const prefix = getCookieName(namePrefix);
+  const cookies = (request.headers.get("Cookie") ?? "").split(";");
+  return cookies.filter((cookie) => cookie.trim().startsWith(prefix)).length;
+};
+
 export const setsSessionCookie = (headers: Headers) => {
   const prefix = `${getCookieName("session")}=`;
   return headers.getSetCookie().some((cookie) => cookie.startsWith(prefix));

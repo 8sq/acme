@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runtime } from "#runtime";
 import { getDb } from "#runtime/db";
@@ -7,6 +8,7 @@ import {
   type TestIssuer,
 } from "../../testing/sign-in.ts";
 import { createAuth } from "./migrations.server.ts";
+import { getSilentRedirect } from "./silent.server.ts";
 import { getAuthDb } from "./users.server.ts";
 
 const origin = "http://ygoma.test";
@@ -176,7 +178,10 @@ describe("a sign-in", () => {
     expect(response.status).toBe(303);
     expect(response.headers.get("Location")).toBe("/players?page=2#top");
     expect(response.headers.get("Cache-Control")).toContain("no-store");
-    expect([...browser.jar.keys()]).toEqual(["session"]);
+    expect([...browser.jar.keys()]).toEqual(["session", "auth_last"]);
+    expect(response.headers.getSetCookie()).toContainEqual(
+      expect.stringMatching(/^auth_out=; Max-Age=0;/u),
+    );
     expect(await browser.getSignedInUser()).toMatchObject({
       name: "Ada",
       email: "ada@example.com",
@@ -545,6 +550,22 @@ describe("the sign-out", () => {
     expect(await browser.getSignedInUser()).toBeNull();
   });
 
+  it("makes the next click show the account picker, once", async () => {
+    const browser = createBrowser();
+    await signInAda(browser);
+    const firstUrl = new URL(await startSignIn(browser));
+    await browser.post("/auth/sign-out");
+    const afterSignOut = await startSignIn(browser);
+    await browser.send(issuer.authorize(afterSignOut, ada));
+    const nextUrl = new URL(await startSignIn(browser));
+
+    expect(firstUrl.searchParams.has("prompt")).toBe(false);
+    expect(new URL(afterSignOut).searchParams.get("prompt")).toBe(
+      "select_account",
+    );
+    expect(nextUrl.searchParams.has("prompt")).toBe(false);
+  });
+
   it("is refused from another site", async () => {
     const browser = createBrowser();
     await signInAda(browser);
@@ -620,5 +641,345 @@ describe("the test login", () => {
     });
 
     expect(response.status).toBe(403);
+  });
+});
+
+const navigation = {
+  "Sec-Fetch-Mode": "navigate",
+  "Sec-Fetch-Dest": "document",
+};
+
+const navigate = (browser: Browser, path: string) => {
+  return browser.send(path, { headers: navigation });
+};
+
+// Signed in once by a click, with that session gone since.
+const createReturningBrowser = async () => {
+  const browser = createBrowser();
+  await signInAda(browser);
+  await getAuthDb().deleteFrom("sessions").execute();
+  browser.jar.delete("session");
+  return browser;
+};
+
+const getLocation = (response: Response) => {
+  return response.headers.get("Location") ?? "";
+};
+
+const isToIssuer = (response: Response) => {
+  return getLocation(response).startsWith(`${issuer.issuer}/authorize`);
+};
+
+describe("a silent sign-in", () => {
+  beforeEach(setUp);
+  afterEach(restore);
+
+  it("signs a returning user back in, on the page they opened", async () => {
+    const browser = await createReturningBrowser();
+    const redirect = await navigate(browser, "/me?page=2");
+    const { searchParams } = new URL(getLocation(redirect));
+    const callback = await browser.send(
+      issuer.authorize(getLocation(redirect), ada),
+    );
+
+    expect(isToIssuer(redirect)).toBe(true);
+    expect(searchParams.get("prompt")).toBe("none");
+    expect(searchParams.get("state")).toMatch(/^s\.[\w-]{43}$/u);
+    expect(redirect.headers.get("Cache-Control")).toContain("no-store");
+    expect(callback.status).toBe(303);
+    expect(getLocation(callback)).toBe("/me?page=2");
+    expect(await browser.getSignedInUser()).toMatchObject({ name: "Ada" });
+  });
+
+  it("never tries for a browser that never signed in", async () => {
+    const response = await navigate(createBrowser(), "/me");
+    expect(response.status).toBe(200);
+  });
+
+  it("never tries for a user signed in", async () => {
+    const browser = createBrowser();
+    await signInAda(browser);
+    expect((await navigate(browser, "/me")).status).toBe(200);
+  });
+
+  it("never tries while a session cookie is left, live or not", async () => {
+    const browser = createBrowser();
+    await signInAda(browser);
+    await getAuthDb().deleteFrom("sessions").execute();
+
+    expect((await navigate(browser, "/me")).status).toBe(200);
+  });
+
+  it("keeps trying later when our own database fails", async () => {
+    const logError = vi.spyOn(console, "error").mockReturnValue();
+    const browser = await createReturningBrowser();
+    const redirect = await navigate(browser, "/me");
+    const db = getDb("default");
+    await sql`alter table sessions rename to sessions_off`.execute(db);
+    let callback: Response;
+    try {
+      callback = await browser.send(
+        issuer.authorize(getLocation(redirect), ada),
+      );
+    } finally {
+      await sql`alter table sessions_off rename to sessions`.execute(db);
+    }
+
+    expect(getLocation(callback)).toBe("/me");
+    expect(browser.jar.has("auth_last")).toBe(true);
+    expect(logError).toHaveBeenCalledOnce();
+  });
+
+  it("never tries after a sign-out", async () => {
+    const browser = createBrowser();
+    await signInAda(browser);
+    await browser.post("/auth/sign-out");
+
+    expect(browser.jar.has("auth_last")).toBe(false);
+    expect((await navigate(browser, "/me")).status).toBe(200);
+  });
+
+  it.each([
+    "login_required",
+    "consent_required",
+    "interaction_required",
+    "account_selection_required",
+  ])("on %s, opens the page signed out, quietly", async (error) => {
+    const logError = vi.spyOn(console, "error").mockReturnValue();
+    const browser = await createReturningBrowser();
+    const redirect = await navigate(browser, "/me");
+    const callback = await browser.send(
+      issuer.deny(getLocation(redirect), error),
+    );
+
+    expect(getLocation(callback)).toBe("/me");
+    expect(logError).not.toHaveBeenCalled();
+    expect(browser.jar.has("auth_last")).toBe(false);
+    expect(await browser.getSignedInUser()).toBeNull();
+  });
+
+  it("logs any other error, and still opens the page", async () => {
+    const logError = vi.spyOn(console, "error").mockReturnValue();
+    const browser = await createReturningBrowser();
+    const redirect = await navigate(browser, "/me");
+    const callback = await browser.send(issuer.deny(getLocation(redirect)));
+
+    expect(getLocation(callback)).toBe("/me");
+    expect(logError).toHaveBeenCalledOnce();
+  });
+
+  it("does not try again once it failed", async () => {
+    const browser = await createReturningBrowser();
+    const redirect = await navigate(browser, "/me");
+    await browser.send(issuer.deny(getLocation(redirect), "login_required"));
+    browser.jar.delete("auth_silent");
+
+    expect((await navigate(browser, "/me")).status).toBe(200);
+  });
+
+  it("does not loop when the session cookie is dropped", async () => {
+    const browser = await createReturningBrowser();
+    const redirect = await navigate(browser, "/me");
+    await browser.send(issuer.authorize(getLocation(redirect), ada));
+    browser.jar.delete("session");
+
+    expect((await navigate(browser, "/me")).status).toBe(200);
+  });
+
+  it("signs nobody in as another provider user, nor makes one", async () => {
+    const browser = await createReturningBrowser();
+    const redirect = await navigate(browser, "/me");
+    const other = { ...ada, sub: "grace-1", name: "Grace" };
+    const callback = await browser.send(
+      issuer.authorize(getLocation(redirect), other),
+    );
+
+    expect(getLocation(callback)).toBe("/me");
+    expect(await browser.getSignedInUser()).toBeNull();
+    expect(await countUsers()).toBe(1);
+    expect(browser.jar.has("auth_last")).toBe(false);
+  });
+
+  it("never signs in as another user of this site", async () => {
+    await signInAda(createBrowser());
+    const grace = { ...ada, sub: "grace-1", name: "Grace" };
+    const graceBrowser = createBrowser();
+    const start = await graceBrowser.post("/auth/oidc/start");
+    await graceBrowser.send(issuer.authorize(getLocation(start), grace));
+    const browser = await createReturningBrowser();
+    const redirect = await navigate(browser, "/me");
+    await browser.send(issuer.authorize(getLocation(redirect), grace));
+
+    expect(await browser.getSignedInUser()).toBeNull();
+  });
+
+  it("does not sign back in after a sign-out meanwhile", async () => {
+    const browser = await createReturningBrowser();
+    const redirect = await navigate(browser, "/me");
+    await browser.post("/auth/sign-out");
+    const callback = await browser.send(
+      issuer.authorize(getLocation(redirect), ada),
+    );
+
+    expect(getLocation(callback)).toBe("/me");
+    expect(await browser.getSignedInUser()).toBeNull();
+    expect(browser.jar.has("auth_last")).toBe(false);
+  });
+
+  it("leaves a click's sign-in meanwhile alone", async () => {
+    const browser = await createReturningBrowser();
+    const redirect = await navigate(browser, "/me");
+    await signInAda(browser);
+    const session = browser.jar.get("session");
+    const callback = await browser.send(
+      issuer.authorize(getLocation(redirect), ada),
+    );
+
+    expect(getLocation(callback)).toBe("/me");
+    expect(browser.jar.get("session")).toBe(session);
+    expect(await browser.getSignedInUser()).not.toBeNull();
+  });
+
+  it("gives each tab its own attempt", async () => {
+    const browser = await createReturningBrowser();
+    const first = await navigate(browser, "/me?tab=1");
+    browser.jar.delete("auth_silent");
+    const last = await navigate(browser, "/me?tab=2");
+    const firstCallback = await browser.send(
+      issuer.authorize(getLocation(first), ada),
+    );
+    const lastCallback = await browser.send(
+      issuer.authorize(getLocation(last), ada),
+    );
+
+    expect(getLocation(firstCallback)).toBe("/me?tab=1");
+    expect(getLocation(lastCallback)).toBe("/me?tab=2");
+    expect(await browser.getSignedInUser()).not.toBeNull();
+  });
+
+  it("opens the page signed out 10 minutes after it started", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-01-01") });
+    const browser = await createReturningBrowser();
+    const redirect = await navigate(browser, "/me");
+    vi.setSystemTime(new Date("2026-01-01T00:10:00.000Z"));
+    const callback = await browser.send(
+      issuer.authorize(getLocation(redirect), ada),
+    );
+
+    expect(getLocation(callback)).toBe("/me");
+    expect(await browser.getSignedInUser()).toBeNull();
+    expect(browser.jar.has("auth_last")).toBe(true);
+  });
+
+  it("goes home, touching nothing, on a callback it never started", async () => {
+    const browser = await createReturningBrowser();
+    const state = `s.${"a".repeat(43)}`;
+    const response = await browser.send(
+      `/auth/oidc/callback?code=x&state=${state}`,
+    );
+
+    expect(getLocation(response)).toBe("/");
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  it("renders the page when the provider is down", async () => {
+    const browser = await createReturningBrowser();
+    // A fresh env drops the provider's metadata cached by the first sign-in.
+    setOidcEnv();
+    stubIssuer(() => Promise.reject(new TypeError("fetch failed")));
+
+    expect((await navigate(browser, "/me")).status).toBe(200);
+  });
+
+  it("works for a provider named last", async () => {
+    setEnv({
+      AUTH_LAST_CLIENT_ID: issuer.clientId,
+      AUTH_LAST_CLIENT_SECRET: issuer.clientSecret,
+      AUTH_LAST_ISSUER: issuer.issuer,
+    });
+    const browser = createBrowser();
+    const start = await browser.post("/auth/last/start");
+    await browser.send(issuer.authorize(getLocation(start), ada));
+    await getAuthDb().deleteFrom("sessions").execute();
+    browser.jar.delete("session");
+    const redirect = await navigate(browser, "/me");
+    await browser.send(issuer.authorize(getLocation(redirect), ada));
+
+    expect(await browser.getSignedInUser()).toMatchObject({ name: "Ada" });
+  });
+});
+
+describe("the silent sign-in check", () => {
+  beforeEach(setUp);
+  afterEach(restore);
+
+  const check = (path: string, headers: Record<string, string>) => {
+    const cookie = "auth_last=oidc.some-user";
+    const request = new Request(new URL(path, origin), {
+      headers: { ...headers, Cookie: cookie },
+    });
+    return getSilentRedirect(request);
+  };
+
+  it("redirects a page navigation", async () => {
+    expect(await check("/players", navigation)).not.toBeNull();
+  });
+
+  it.each<{ name: string; path: string; headers: Record<string, string> }>([
+    { name: "no Sec-Fetch headers", path: "/players", headers: {} },
+    {
+      name: "an iframe",
+      path: "/players",
+      headers: { ...navigation, "Sec-Fetch-Dest": "iframe" },
+    },
+    {
+      name: "a fetch",
+      path: "/players",
+      headers: { "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty" },
+    },
+    {
+      name: "a prefetch",
+      path: "/players",
+      headers: { ...navigation, "Sec-Purpose": "prefetch" },
+    },
+    { name: "an auth route", path: "/Auth/test", headers: navigation },
+    { name: "the health check", path: "/_health/", headers: navigation },
+    {
+      name: "a path the sanitiser changes",
+      path: "/a/..//evil.test",
+      headers: navigation,
+    },
+    {
+      name: "a path over 500",
+      path: `/${"a".repeat(500)}`,
+      headers: navigation,
+    },
+    {
+      name: "three attempts in flight",
+      path: "/players",
+      headers: {
+        ...navigation,
+        Cookie: ["a", "b", "c"].map((id) => `auth-oidc.${id}=x`).join("; "),
+      },
+    },
+    {
+      name: "the cooldown",
+      path: "/players",
+      headers: { ...navigation, Cookie: "auth_silent=1" },
+    },
+  ])("skips $name", async ({ path, headers }) => {
+    const cookie = [headers.Cookie, "auth_last=oidc.some-user"]
+      .filter(Boolean)
+      .join("; ");
+    const request = new Request(new URL(path, origin), {
+      headers: { ...headers, Cookie: cookie },
+    });
+
+    expect(await getSilentRedirect(request)).toBeNull();
+  });
+
+  it("skips a provider no longer configured", async () => {
+    setEnv({});
+    expect(await check("/players", navigation)).toBeNull();
   });
 });

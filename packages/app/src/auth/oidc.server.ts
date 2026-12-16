@@ -27,7 +27,7 @@ export interface AuthProvider {
   name: string;
   label: string;
   getAuthorizationUrl: (
-    checks: LoginChecks & { redirectUri: string },
+    checks: LoginChecks & { redirectUri: string; prompt?: string },
   ) => Promise<URL>;
   // Throws unless the callback passes every check.
   getLogin: (callbackUrl: URL, checks: LoginChecks) => Promise<Login>;
@@ -143,6 +143,7 @@ export const createOidcProvider = (settings: OidcSettings): AuthProvider => {
       state,
       nonce,
       codeVerifier,
+      prompt,
     }) => {
       const config = await getConfiguration();
       const challenge = await calculatePKCECodeChallenge(codeVerifier);
@@ -153,6 +154,7 @@ export const createOidcProvider = (settings: OidcSettings): AuthProvider => {
         nonce,
         code_challenge: challenge,
         code_challenge_method: "S256",
+        ...(prompt === undefined ? {} : { prompt }),
       });
     },
     getLogin: async (callbackUrl, { state, nonce, codeVerifier }) => {

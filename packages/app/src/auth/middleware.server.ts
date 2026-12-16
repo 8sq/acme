@@ -10,6 +10,7 @@ import {
   type Session,
   setsSessionCookie,
 } from "./sessions.server.ts";
+import { getSilentRedirect } from "./silent.server.ts";
 import type { User } from "./users.server.ts";
 
 interface SessionLookup {
@@ -118,6 +119,9 @@ export const authMiddleware: MiddlewareFunction<Response> = async (
 
   const lookup: SessionLookup = { request, isClosed: false };
   context.set(lookupContext, lookup);
+  const silentRedirect = await getSilentRedirect(request);
+  if (silentRedirect) return silentRedirect;
+
   // Rejects when a later middleware throws an error on a resource route.
   const response = await next().finally(() => {
     lookup.isClosed = true;

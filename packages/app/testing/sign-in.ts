@@ -244,8 +244,8 @@ const createAuthorize = ({ grants }: Issuer) => {
   };
 };
 
-const deny = (authorizationUrl: string) => {
-  return getCallbackUrl(authorizationUrl, { error: "access_denied" });
+const deny = (authorizationUrl: string, error = "access_denied") => {
+  return getCallbackUrl(authorizationUrl, { error });
 };
 
 /**

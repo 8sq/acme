@@ -12,6 +12,7 @@ const maxReturnToLength = 2000;
 interface LoginState extends LoginChecks {
   returnTo: string;
   expiresAt: number;
+  isSilent: boolean;
 }
 
 const privateHeaders = { "Cache-Control": "no-store" };
@@ -102,7 +103,7 @@ export const createLoginChecks = (): LoginChecks => {
   };
 };
 
-const getStateCookieName = (provider: string) => `auth-${provider}`;
+export const getStateCookieName = (provider: string) => `auth-${provider}`;
 
 const encodeBase64Url = (text: string) => {
   const bytes = new TextEncoder().encode(text);
@@ -119,18 +120,33 @@ const decodeBase64Url = (value: string) => {
 };
 
 export const serializeLoginState = (
-  provider: string,
+  cookieName: string,
   checks: LoginChecks,
   returnTo: string,
+  isSilent = false,
 ) => {
   const expiresAt = Date.now() + stateSeconds * 1000;
-  const state: LoginState = { ...checks, returnTo, expiresAt };
+  const state: LoginState = { ...checks, returnTo, expiresAt, isSilent };
   const value = encodeBase64Url(JSON.stringify(state));
-  return serializeCookie(getStateCookieName(provider), value, stateSeconds);
+  return serializeCookie(cookieName, value, stateSeconds);
 };
 
-export const clearLoginState = (provider: string) => {
-  return serializeCookie(getStateCookieName(provider), "", 0);
+export const clearCookie = (cookieName: string) => {
+  return serializeCookie(cookieName, "", 0);
+};
+
+// `_` keeps it apart from `auth-<provider>`: provider names have none.
+const signedOutCookie = "auth_out";
+const signedOutSeconds = 400 * 24 * 60 * 60;
+
+export const serializeSignedOut = () => {
+  return serializeCookie(signedOutCookie, "1", signedOutSeconds);
+};
+
+export const clearSignedOut = () => clearCookie(signedOutCookie);
+
+export const hasSignedOut = (request: Request) => {
+  return readCookieValues(request, signedOutCookie).length > 0;
 };
 
 const isFilled = (value: unknown): value is string => {
@@ -140,9 +156,9 @@ const isFilled = (value: unknown): value is string => {
 // Null unless the request carries exactly one cookie, with every field set.
 export const readLoginState = (
   request: Request,
-  provider: string,
+  cookieName: string,
 ): LoginState | null => {
-  const values = readCookieValues(request, getStateCookieName(provider));
+  const values = readCookieValues(request, cookieName);
   const [value] = values;
   if (value === undefined || values.length > 1) return null;
 
@@ -156,6 +172,7 @@ export const readLoginState = (
       codeVerifier,
       returnTo,
       expiresAt,
+      isSilent,
     } = state as Record<string, unknown>;
     const isComplete =
       isFilled(id) &&
@@ -165,7 +182,14 @@ export const readLoginState = (
       typeof expiresAt === "number";
     if (!isComplete) return null;
 
-    return { state: id, nonce, codeVerifier, returnTo, expiresAt };
+    return {
+      state: id,
+      nonce,
+      codeVerifier,
+      returnTo,
+      expiresAt,
+      isSilent: isSilent === true,
+    };
   } catch {
     return null;
   }

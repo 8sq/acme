@@ -3,6 +3,8 @@ import {
   createLoginChecks,
   getCallbackUrl,
   getOrigin,
+  getStateCookieName,
+  hasSignedOut,
   readForm,
   readReturnTo,
   redirectTo,
@@ -28,8 +30,15 @@ export const action = async ({
   const checks = createLoginChecks();
   const redirectUri = getCallbackUrl(origin, provider.name);
   try {
-    const url = await provider.getAuthorizationUrl({ ...checks, redirectUri });
-    const cookie = serializeLoginState(provider.name, checks, returnTo);
+    // After a sign-out, the next sign-in may well be someone else.
+    const prompt = hasSignedOut(request) ? "select_account" : undefined;
+    const url = await provider.getAuthorizationUrl({
+      ...checks,
+      redirectUri,
+      prompt,
+    });
+    const cookieName = getStateCookieName(provider.name);
+    const cookie = serializeLoginState(cookieName, checks, returnTo);
     return redirectTo(url.href, [cookie]);
   } catch (error) {
     console.error(`starting a sign-in with ${provider.name} failed:`, error);

@@ -1,8 +1,10 @@
 import type { LoaderFunctionArgs } from "react-router";
 import {
-  clearLoginState,
+  clearCookie,
+  clearSignedOut,
   getCallbackUrl,
   getOrigin,
+  getStateCookieName,
   readLoginState,
   readReturnTo,
   redirectTo,
@@ -12,6 +14,7 @@ import {
 import { checkAuthMiddleware } from "../middleware.server.ts";
 import { getAuthConfig } from "../providers.server.ts";
 import { signIn } from "../sessions.server.ts";
+import { handleSilentCallback, serializeLastLogin } from "../silent.server.ts";
 import { findOrCreateUser } from "../users.server.ts";
 
 export const loader = async ({
@@ -25,14 +28,18 @@ export const loader = async ({
 
   const { name } = provider;
   const url = new URL(request.url);
-  const state = readLoginState(request, name);
+  const silentResponse = await handleSilentCallback(request, provider, url);
+  if (silentResponse) return silentResponse;
+
+  const cookieName = getStateCookieName(name);
+  const state = readLoginState(request, cookieName);
   // Leaves the cookie to the callback it belongs to, as in a second tab.
   if (state === null || url.searchParams.get("state") !== state.state) {
     console.error(`a callback from ${name} matched no sign-in in progress`);
     return renderSignInError();
   }
 
-  const clearState = clearLoginState(name);
+  const clearState = clearCookie(cookieName);
   if (Date.now() >= state.expiresAt) {
     console.error(`a sign-in with ${name} took over 10 minutes`);
     return renderSignInError([clearState]);
@@ -45,7 +52,9 @@ export const loader = async ({
     const user = await findOrCreateUser(login);
     const sessionCookie = await signIn(request, user.id);
     const returnTo = readReturnTo(state.returnTo, origin);
-    return redirectTo(returnTo, [clearState, sessionCookie]);
+    const lastLogin = serializeLastLogin(name, user.id);
+    const cookies = [clearState, sessionCookie, lastLogin, clearSignedOut()];
+    return redirectTo(returnTo, cookies);
   } catch (error) {
     console.error(`a sign-in with ${name} failed:`, error);
     return renderSignInError([clearState]);
