@@ -196,3 +196,7 @@ export const createRestorePoint = (
 } | null> => {
   return Promise.resolve(null);
 };
+
+// Only a workerd build's migrate.js can switch to local databases.
+export const openLocalDatabases: (() => Promise<() => Promise<void>>) | null =
+  null;

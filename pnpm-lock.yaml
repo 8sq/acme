@@ -513,12 +513,18 @@ importers:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
         version: 5.20261210.1
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.5
       vite:
         specifier: 'catalog:'
         version: 8.4.2(@types/node@24.19.5)(esbuild@0.28.2)
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@types/node@24.19.5)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2))
+      wrangler:
+        specifier: 'catalog:'
+        version: 4.173.1(@types/node@24.19.5)(vitest@5.1.2(@types/node@24.19.5)(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)))
 
 packages:
 

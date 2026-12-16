@@ -9,7 +9,9 @@
     "lint": "oxfmt --check . && oxlint --no-error-on-unmatched-pattern .",
     "test": "vitest run",
     "ygoma:dev": "pnpm --filter @acme/ygoma dev",
-    "ygoma:dev:workerd": "pnpm --filter @acme/ygoma dev:workerd"
+    "ygoma:dev:workerd": "pnpm --filter @acme/ygoma dev:workerd",
+    "ygoma:migrate": "pnpm --filter @acme/ygoma migrate",
+    "ygoma:migrate:workerd": "pnpm --filter @acme/ygoma migrate:workerd"
   },
   "devDependencies": {
     "oxfmt": "catalog:",

@@ -25,6 +25,8 @@ const read = async (query: string) => {
 };
 
 const migrateWith = async (up: (db: MigrationDb) => Promise<void>) => {
+  // On D1, a step that failed just before would block this run.
+  await run(["drop table if exists migration_lock"]);
   const events: MigrationEvent[] = [];
   const migrations = { default: { "00_0001_rebuild": { up, down } } };
   await migrate(migrations, ["--db", "default"], (event) => {

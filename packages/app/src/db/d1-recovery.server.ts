@@ -30,19 +30,28 @@ export const acquireCleanLock = async (
 
   run.hasStoppedStep = true;
   const isFinished = await isStepRecorded(db, database, stoppedStep);
-  const restorePoint =
-    isFinished || stoppedBookmark === undefined
-      ? null
-      : await createRestorePoint(database, stoppedBookmark);
-  if (restorePoint === null) {
+  if (isFinished) {
     await lock.markStep(null);
     run.hasStoppedStep = false;
     return lock;
   }
 
+  const stop = `a run stopped while ${describeStep(stoppedStep)}, leaving it half applied`;
+  const restorePoint =
+    stoppedBookmark === undefined
+      ? null
+      : await createRestorePoint(database, stoppedBookmark);
+  // Local D1 has no Time Travel.
+  if (restorePoint === null) {
+    const binding = `${database.toUpperCase()}_DB`;
+    const command = `wrangler d1 execute ${binding} --local --config build/server/wrangler.json --persist-to .wrangler/state --command "update migration_lock set running_name = null"`;
+    const message = `${stop}; repair it by hand, then run in the app's directory: ${command}; or delete its .wrangler/state, with every local database`;
+    throw new Error(message);
+  }
+
   const { bookmark, command } = restorePoint;
   if (!restoreOnFailure) {
-    const message = `a run stopped while ${describeStep(stoppedStep)}, leaving it half applied; to undo every write since that run started, run: ${command}; or repair it by hand, then set running_name to null in migration_lock`;
+    const message = `${stop}; to undo every write since that run started, run: ${command}; or repair it by hand, then set running_name to null in migration_lock`;
     throw new Error(message);
   }
 

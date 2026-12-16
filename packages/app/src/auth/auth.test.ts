@@ -13,7 +13,10 @@ const migrateTo = (target: string) => {
 };
 
 const resetTables = async () => {
-  await getAuthDb().schema.dropTable("session_hold").ifExists().execute();
+  const { schema } = getAuthDb();
+  await schema.dropTable("session_hold").ifExists().execute();
+  // On D1, a step that failed in an earlier test would block this one.
+  await schema.dropTable("migration_lock").ifExists().execute();
   await migrateTo("none");
   await migrateTo("00");
 };

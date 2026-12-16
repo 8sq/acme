@@ -1,7 +1,7 @@
 {
-  "extends": "@acme/tsconfig/tsconfig.workerd.json",
-  "compilerOptions": {
-    "types": ["@cloudflare/workers-types", "vite/client"]
-  },
-  "include": ["src"]
+  "files": [],
+  "references": [
+    { "path": "./tsconfig.workerd.json" },
+    { "path": "./tsconfig.node.json" }
+  ]
 }

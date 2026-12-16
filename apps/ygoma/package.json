@@ -11,6 +11,8 @@
     "build:workerd": "BUILD_TARGET=workerd react-router build",
     "dev": "react-router dev",
     "dev:workerd": "BUILD_TARGET=workerd react-router dev",
+    "migrate": "react-router build && node build/server/migrate.js",
+    "migrate:workerd": "BUILD_TARGET=workerd react-router build && node build/migrate.js --local",
     "start": "react-router-serve build/server/index.js"
   },
   "dependencies": {
