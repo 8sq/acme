@@ -167,6 +167,16 @@ jobs:
           ACME_WORKER_NAME: ${{ needs.checks.outputs.scoped-slug }}
         run: pnpm --filter "@acme/$APP..." run build:workerd
 
+      - name: Migrate local databases
+        working-directory: apps/${{ inputs.app }}
+        run: |
+          if [ ! -f build/migrate.js ]; then
+            echo "The build has no migrations."
+            exit 0
+          fi
+
+          node build/migrate.js --local
+
       # Probed on every run, so forks (no token, no deploy) are probed too.
       - name: Start local worker
         working-directory: apps/${{ inputs.app }}

@@ -9,6 +9,7 @@ import {
 } from "vite";
 import { getD1Binding } from "./d1.ts";
 import {
+  createMigrationImports,
   type DatabaseMigrations,
   readAppMajor,
   readMigrations,
@@ -21,20 +22,11 @@ const serverBuildId = "virtual:react-router/server-build";
 const appDbModule = "@acme/app/db";
 
 const createMigrateEntry = (migrations: DatabaseMigrations) => {
-  const imports: string[] = [];
-  const records = migrations.map(({ name, directory, names }) => {
-    const fields = names.map((migration) => {
-      const file = path.join(directory, `${migration}.ts`);
-      const binding = `migration${imports.length}`;
-      imports.push(`import * as ${binding} from ${JSON.stringify(file)};`);
-      return `${JSON.stringify(migration)}: ${binding}`;
-    });
-    return `${JSON.stringify(name)}: { ${fields.join(", ")} }`;
-  });
+  const { imports, record } = createMigrationImports(migrations);
   return [
     'import { runMigrateScript } from "@acme/app/migrate";',
     ...imports,
-    `await runMigrateScript({ ${records.join(", ")} });`,
+    `await runMigrateScript(${record});`,
   ].join("\n");
 };
 

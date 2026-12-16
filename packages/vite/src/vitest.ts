@@ -1,8 +1,16 @@
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { Plugin, UserConfig } from "vite";
+import type { ViteUserConfig } from "vitest/config";
 import { unstable_readConfig as readWranglerConfig } from "wrangler";
 import { getD1Binding } from "./d1.ts";
+import {
+  createMigrationImports,
+  readAppMajor,
+  readMigrations,
+} from "./migrations.ts";
+
+const setupPath = path.join(import.meta.dirname, "vitest-setup.ts");
 
 // Not `process.env.VITEST`: a build started by a test inherits it.
 const isVitestConfig = ({ plugins = [] }: UserConfig) => {
@@ -37,6 +45,53 @@ const resolveMain = (configPath: string) => {
   return createRequire(configPath).resolve(main);
 };
 
+const createTestMigrationsPlugin = (databases: readonly string[]): Plugin => {
+  let root = "";
+  return {
+    name: "acme:vitest-migrations",
+    config: (config: ViteUserConfig) => {
+      root = path.resolve(config.root ?? "");
+      if (!readMigrations(root, databases)) return;
+
+      const appSetupFiles = [config.test?.setupFiles ?? []].flat();
+      // Set here, as Vite would append a returned list: the app's setup files
+      // may need the tables. Vitest runs setup files in parallel by default.
+      config.test = {
+        ...config.test,
+        setupFiles: [setupPath, ...appSetupFiles],
+        sequence: { ...config.test?.sequence, setupFiles: "list" },
+      };
+      return { define: { __ACME_APP_MAJOR__: String(readAppMajor(root)) } };
+    },
+    // Vitest caches modules across runs by file, and setupPath never changes.
+    configureVitest: ({ defineCacheKeyGenerator }) => {
+      defineCacheKeyGenerator(({ id }) => (id === setupPath ? false : null));
+    },
+    // In watch mode, an added or removed migration changes the setup file.
+    configureServer: ({ watcher }) => {
+      const migrationsPath = path.join(root, "app", "migrations", path.sep);
+      const reloadSetup = (file: string) => {
+        if (!path.resolve(file).startsWith(migrationsPath)) return;
+
+        watcher.emit("change", setupPath);
+      };
+      watcher.on("add", reloadSetup);
+      watcher.on("unlink", reloadSetup);
+    },
+    load: (id) => {
+      if (id !== setupPath) return;
+
+      const migrations = readMigrations(root, databases) ?? [];
+      const { imports, record } = createMigrationImports(migrations);
+      return [
+        'import { migrate } from "@acme/app/migrate";',
+        ...imports,
+        `await migrate(${record}, []);`,
+      ].join("\n");
+    },
+  };
+};
+
 export const createVitestPlugins = async (
   databases: readonly string[],
 ): Promise<Plugin[]> => {
@@ -58,7 +113,8 @@ export const createVitestPlugins = async (
       configPath = path.join(root, "wrangler.jsonc");
     },
   };
-  return [configPathPlugin, testPlugin].map((plugin) => ({
+  const migrationsPlugin = createTestMigrationsPlugin(databases);
+  return [configPathPlugin, migrationsPlugin, testPlugin].map((plugin) => ({
     ...plugin,
     apply: isVitestConfig,
   }));

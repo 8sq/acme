@@ -69,3 +69,17 @@ export const readMigrations = (root: string, databases: readonly string[]) => {
 };
 
 export type DatabaseMigrations = NonNullable<ReturnType<typeof readMigrations>>;
+
+export const createMigrationImports = (migrations: DatabaseMigrations) => {
+  const imports: string[] = [];
+  const entries = migrations.map(({ name, directory, names }) => {
+    const fields = names.map((migration) => {
+      const file = path.join(directory, `${migration}.ts`);
+      const binding = `migration${imports.length}`;
+      imports.push(`import * as ${binding} from ${JSON.stringify(file)};`);
+      return `${JSON.stringify(migration)}: ${binding}`;
+    });
+    return `${JSON.stringify(name)}: { ${fields.join(", ")} }`;
+  });
+  return { imports, record: `{ ${entries.join(", ")} }` };
+};
