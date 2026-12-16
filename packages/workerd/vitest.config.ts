@@ -13,11 +13,21 @@ const d1Rest =
     ? { databaseId, accountId, apiToken }
     : null;
 
+// Stands in for the static assets of a built app.
+const serveAsset = (request: { url: string }) => {
+  const isAsset = new URL(request.url).pathname === "/logo.svg";
+  return isAsset ? new Response("logo") : new Response(null, { status: 404 });
+};
+
 // Same compatibility date as the apps' wrangler.jsonc.
 export default defineConfig({
   plugins: [
     cloudflareTest({
-      miniflare: { compatibilityDate: "2026-10-12", d1Databases: ["DB"] },
+      miniflare: {
+        compatibilityDate: "2026-10-12",
+        d1Databases: ["DB"],
+        serviceBindings: { ASSETS: serveAsset },
+      },
     }),
   ],
   test: { provide: { d1Rest } },
