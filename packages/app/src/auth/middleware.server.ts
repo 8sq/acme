@@ -3,6 +3,7 @@ import {
   type MiddlewareFunction,
   type RouterContextProvider,
 } from "react-router";
+import { runtime } from "#runtime";
 import {
   findSession,
   renewSession,
@@ -60,11 +61,15 @@ const isCrossSite = ({ method, headers }: Request) => {
   const site = headers.get("Sec-Fetch-Site");
   if (site !== null) return site !== "same-origin" && site !== "none";
 
-  // Browsers leave Sec-Fetch-Site out on plain http. Only hosts are compared:
-  // behind a TLS proxy, the server sees http where Origin says https.
+  // Browsers leave Sec-Fetch-Site out on plain http.
   const origin = headers.get("Origin");
   if (origin === null) return false;
 
+  // The scheme counts: a network attacker can serve our host over http.
+  const { publicOrigin } = runtime;
+  if (publicOrigin !== null) return origin !== publicOrigin;
+
+  // Hosts alone: behind a TLS proxy, the server sees http, the browser https.
   return URL.parse(origin)?.host !== headers.get("Host");
 };
 
