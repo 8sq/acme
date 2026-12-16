@@ -285,8 +285,8 @@ jobs:
 
           echo "has-migrations=true" >> "$GITHUB_OUTPUT"
 
-      # Dependency code is bundled in migrate.js, so it gets an empty environment,
-      # no file writes and no child processes. It still has the token and network.
+      # Dependency code is bundled in migrate.js: it runs as another user, with no
+      # other secrets, files or child processes, but still the token and network.
       - name: Migrate databases
         if: steps.databases.outputs.has-migrations == 'true'
         timeout-minutes: 10
@@ -308,12 +308,14 @@ jobs:
           # Its output must not be read as workflow commands, such as add-mask.
           resume=$(openssl rand -hex 16)
           echo "::stop-commands::$resume"
-          # node:sqlite would write files despite --permission.
-          env -i \
-            CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" \
-            CLOUDFLARE_ACCOUNT_ID="$CLOUDFLARE_ACCOUNT_ID" \
-            "$(command -v node)" --no-experimental-sqlite --permission --allow-fs-read="$SCRIPT" \
-            "$SCRIPT" "${args[@]}" 2>&1 | tee "$log" || failed=1
+          # As nobody: --permission alone leaves the runner's Docker socket open.
+          # sudo drops every other variable, and node:sqlite would ignore --permission.
+          {
+            sudo --user=nobody --preserve-env=CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID \
+              timeout --kill-after=10s 9m \
+              "$(command -v node)" --no-experimental-sqlite --permission --input-type=module \
+              - "${args[@]}"
+          } < "$SCRIPT" 2>&1 | tee "$log" || failed=1
           # On its own line, even after a migration killed halfway through one.
           printf '\n::%s::\n' "$resume"
 
