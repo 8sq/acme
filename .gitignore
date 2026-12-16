@@ -5,3 +5,5 @@ build
 *.tsbuildinfo
 .wrangler
 .env*.local
+*.db
+*.db-*
