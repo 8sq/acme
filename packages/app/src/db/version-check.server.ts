@@ -5,15 +5,20 @@ import {
   getMigrationSequence,
 } from "@acme/shared/rules";
 import type { Migrations } from "./migrate.server.ts";
+import type { DatabaseRun } from "./migrator.server.ts";
 
-interface VersionCheck {
-  database: string;
-  migrations: Migrations;
-  targetCount: number;
-  hasTarget: boolean;
+interface VersionCheck extends DatabaseRun {
   appMajor: number;
-  script: string;
 }
+
+// The migrate.js of each build target. Only local D1 has no restore point.
+const getScript = ({ d1Lock, restorePoint }: DatabaseRun) => {
+  if (d1Lock === undefined) return "build/server/migrate.js";
+
+  return restorePoint === undefined
+    ? "build/migrate.js --local"
+    : "build/migrate.js";
+};
 
 // The index of the last migration to keep applied, -1 for none.
 const getTargetIndex = (names: readonly string[], target: string) => {
@@ -64,7 +69,7 @@ const checkLaterMajors = (
   names: readonly string[],
   notInBuild: readonly string[],
 ) => {
-  const { database, appMajor, script } = check;
+  const { database, appMajor } = check;
   const later = notInBuild.find((name) => getMigrationMajor(name) > appMajor);
   if (later === undefined) return;
 
@@ -74,7 +79,7 @@ const checkLaterMajors = (
   const warning =
     last === undefined ? " (reverts every migration, dropping their data)" : "";
   const major = String(appMajor).padStart(2, "0");
-  const command = `node ${script} ${target} --db ${database}`;
+  const command = `node ${getScript(check)} ${target} --db ${database}`;
   const message = `applied ${later} is past this build's major ${major}; roll back with that later build: ${command}${warning}`;
   throw new Error(message);
 };

@@ -1,10 +1,5 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
-import {
-  checkMigrationNames,
-  compareMigrationNames,
-  getMigrationMajor,
-} from "@acme/shared/rules";
 import {
   build as viteBuild,
   type EnvironmentOptions,
@@ -13,90 +8,24 @@ import {
   type ViteBuilder,
 } from "vite";
 import { getD1Binding } from "./d1.ts";
-import { isWorkerd, readAppPackage } from "./utils.ts";
+import {
+  createMigrationImports,
+  type DatabaseMigrations,
+  readAppMajor,
+  readMigrations,
+} from "./migrations.ts";
+import { isWorkerd } from "./utils.ts";
 
 const migrateEntryId = "virtual:acme/migrate";
 const resolvedMigrateEntryId = `\0${migrateEntryId}`;
 const appDbModule = "@acme/app/db";
 
-// Dotfiles are editor and OS litter, never migrations.
-const readVisibleEntries = (directory: string) => {
-  const entries = readdirSync(directory, { withFileTypes: true });
-  return entries.filter((entry) => !entry.name.startsWith("."));
-};
-
-const checkMajors = (names: readonly string[], appMajor: number) => {
-  const newer = names.filter((name) => getMigrationMajor(name) > appMajor);
-  if (newer.length > 0) {
-    const list = newer.join(", ");
-    const message = `migrations above package.json major ${appMajor}: ${list}`;
-    throw new Error(message);
-  }
-};
-
-const readDatabaseMigrations = (directory: string, appMajor: number) => {
-  const entries = readVisibleEntries(directory);
-  const strays = entries.filter((entry) => {
-    return !entry.isFile() || !entry.name.endsWith(".ts");
-  });
-  if (strays.length > 0) {
-    const list = strays.map((entry) => entry.name).join(", ");
-    const message = `${directory} holds more than .ts migrations: ${list}`;
-    throw new Error(message);
-  }
-
-  const names = entries.map((entry) => entry.name.slice(0, -".ts".length));
-  checkMigrationNames(names);
-  checkMajors(names, appMajor);
-  return names.toSorted(compareMigrationNames);
-};
-
-const readAppMajor = (root: string) => {
-  return Number(readAppPackage(root).version.split(".", 1)[0]);
-};
-
-// Undefined without app/migrations/: the build then emits no migrate.js.
-const readMigrations = (root: string, databases: readonly string[]) => {
-  const migrationsPath = path.join(root, "app", "migrations");
-  if (!existsSync(migrationsPath)) return;
-
-  const entries = readVisibleEntries(migrationsPath);
-  const strays = entries.filter((entry) => {
-    return !entry.isDirectory() || !databases.includes(entry.name);
-  });
-  if (strays.length > 0) {
-    const list = strays.map((entry) => entry.name).join(", ");
-    const message = `app/migrations/ entries not in databases: ${list}`;
-    throw new Error(message);
-  }
-
-  const appMajor = readAppMajor(root);
-  const directories = entries.map((entry) => entry.name);
-  const migrations = directories.map((name) => {
-    const directory = path.join(migrationsPath, name);
-    const names = readDatabaseMigrations(directory, appMajor);
-    return { name, directory, names };
-  });
-  return migrations;
-};
-
-type DatabaseMigrations = NonNullable<ReturnType<typeof readMigrations>>;
-
 const createMigrateEntry = (migrations: DatabaseMigrations) => {
-  const imports: string[] = [];
-  const records = migrations.map(({ name, directory, names }) => {
-    const fields = names.map((migration) => {
-      const file = path.join(directory, `${migration}.ts`);
-      const binding = `migration${imports.length}`;
-      imports.push(`import * as ${binding} from ${JSON.stringify(file)};`);
-      return `${JSON.stringify(migration)}: ${binding}`;
-    });
-    return `${JSON.stringify(name)}: { ${fields.join(", ")} }`;
-  });
+  const { imports, record } = createMigrationImports(migrations);
   return [
     'import { runMigrateScript } from "@acme/app/migrate";',
     ...imports,
-    `await runMigrateScript({ ${records.join(", ")} });`,
+    `await runMigrateScript(${record});`,
   ].join("\n");
 };
 
@@ -176,6 +105,16 @@ const createMigrateOutput = (config: EnvironmentOptions) => {
   return { entryFileNames };
 };
 
+// Relative paths: CI builds and deploys on different machines.
+const getLocalPaths = (root: string, serverDirectory: string) => {
+  const outDir = path.dirname(serverDirectory);
+  const configPath = path.join(serverDirectory, "wrangler.json");
+  return {
+    appPath: path.relative(outDir, root),
+    configPath: path.relative(outDir, configPath),
+  };
+};
+
 const readD1DatabaseNames = (
   serverDirectory: string,
   databases: readonly string[],
@@ -196,6 +135,20 @@ const readD1DatabaseNames = (
   return Object.fromEntries(entries) as Record<string, string>;
 };
 
+const createD1Define = (
+  root: string,
+  serverDirectory: string,
+  databases: readonly string[],
+) => {
+  const d1Databases = readD1DatabaseNames(serverDirectory, databases);
+  const localPaths = getLocalPaths(root, serverDirectory);
+  return {
+    __ACME_APP_MAJOR__: String(readAppMajor(root)),
+    __ACME_D1_DATABASES__: JSON.stringify(d1Databases),
+    __ACME_LOCAL_PATHS__: JSON.stringify(localPaths),
+  };
+};
+
 // Beside build/server/, not in it: wrangler uploads every .js file there.
 // Bundled with every dependency, so it runs without node_modules.
 const buildD1Migrate = async (
@@ -206,12 +159,8 @@ const buildD1Migrate = async (
   const { root } = builder.config;
   const serverOutDir = builder.environments.ssr?.config.build.outDir ?? "";
   const serverDirectory = path.resolve(root, serverOutDir);
-  const d1Databases = readD1DatabaseNames(serverDirectory, databases);
-  const define = {
-    ...builder.config.define,
-    __ACME_APP_MAJOR__: String(readAppMajor(root)),
-    __ACME_D1_DATABASES__: JSON.stringify(d1Databases),
-  };
+  const d1Define = createD1Define(root, serverDirectory, databases);
+  const define = { ...builder.config.define, ...d1Define };
   const entryPlugin: Plugin = {
     name: "acme:migrate-d1",
     resolveId: (id) => (id === migrateEntryId ? resolvedMigrateEntryId : null),

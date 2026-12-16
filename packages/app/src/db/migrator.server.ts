@@ -57,10 +57,7 @@ const runSteps = async (
 ) => {
   const { database, migrations } = run;
   const applied = await readApplied(db, database);
-  // Where the build of each target puts this script.
-  const script =
-    run.d1Lock === undefined ? "build/server/migrate.js" : "build/migrate.js";
-  const check = { ...run, appMajor: __ACME_APP_MAJOR__, script };
+  const check = { ...run, appMajor: __ACME_APP_MAJOR__ };
   const { steps, notInBuild } = getSteps(check, applied);
   if (notInBuild.length > 0) report({ type: "skipped", database, notInBuild });
   setRebuildListener(db, (tables) => {

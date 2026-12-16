@@ -69,7 +69,7 @@ const uncommittableMigration: Migrations[string] = {
   down: () => Promise.resolve(),
 };
 
-const script = isD1 ? "build/migrate.js" : "build/server/migrate.js";
+const script = isD1 ? "build/migrate.js --local" : "build/server/migrate.js";
 const laterMajorRefusal = `applied 02_0001_later is past this build's major 01; roll back with that later build: node ${script} 01 --db default`;
 const notInBuildRefusal =
   "applied 01_0002_newer is not in this build; migrate with a build that has it";
@@ -652,16 +652,19 @@ describe("migrate", () => {
     const expire = sql`update migration_lock set holder = 'killed', expires_at = unixepoch() - 1, running_name = '00_0002_gadget', running_direction = 'up'`;
     await expire.execute(getDb("default"));
     const events: MigrationEvent[] = [];
-    await migrate(migrations, ["--db", "default"], (event) => {
+    const running = migrate(migrations, ["--db", "default"], (event) => {
       events.push(event);
     });
 
-    expect(events[0]).toEqual({
-      type: "lockTakenOver",
-      database: "default",
-      stoppedStep: { name: "00_0002_gadget", direction: "up" },
-    });
-    expect(await getTables("default")).toEqual(["gadget", "gizmo", "widget"]);
+    await expect(running).rejects.toThrow('database "default": not migrated');
+    expect(events).toEqual([
+      {
+        type: "lockTakenOver",
+        database: "default",
+        stoppedStep: { name: "00_0002_gadget", direction: "up" },
+      },
+    ]);
+    expect(await getTables("default")).toEqual(["widget"]);
   });
 
   it.runIf(isD1)("renews its lease while running", async () => {
@@ -692,7 +695,28 @@ describe("migrate", () => {
     await lock.release();
   });
 
-  it("releases its lock after a failure", async () => {
+  it.runIf(isD1)(
+    "refuses to repeat a failed step, until repaired",
+    async () => {
+      const broken = { ...auditMigrations, "00_0002_broken": brokenMigration };
+      const failing = migrate({ audit: broken }, ["--db", "audit"]);
+      await expect(failing).rejects.toThrow("migration failed");
+      const refused = migrate({ audit: broken }, ["--db", "audit"]);
+      await expect(refused).rejects.toHaveProperty(
+        "cause.message",
+        expect.stringMatching(
+          /^a run stopped while applying 00_0002_broken, leaving it half applied; repair it by hand, .* wrangler d1 execute AUDIT_DB --local /u,
+        ),
+      );
+
+      const repair = sql`update migration_lock set running_name = null`;
+      await repair.execute(getDb("audit"));
+      const retry = migrate(migrations, ["--db", "audit"]);
+      await expect(retry).resolves.toBeUndefined();
+    },
+  );
+
+  it.runIf(!isD1)("releases its lock after a failure", async () => {
     const broken = { ...auditMigrations, "00_0002_broken": brokenMigration };
     const failing = migrate({ audit: broken }, ["--db", "audit"]);
     await expect(failing).rejects.toThrow("migration failed");

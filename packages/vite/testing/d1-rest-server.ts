@@ -223,7 +223,9 @@ export const startD1RestServer = async (names: readonly string[]) => {
   const decoys = names.map((name) => `${name}-old`);
   const databases = [...decoys, ...names].map((name) => createDatabase(name));
 
+  let requestCount = 0;
   const server = createServer((request, response) => {
+    requestCount += 1;
     handleRequest(request, response, databases).catch((error: unknown) => {
       fail(response, 500, String(error));
     });
@@ -244,6 +246,7 @@ export const startD1RestServer = async (names: readonly string[]) => {
 
     return database;
   };
+  const getRequestCount = () => requestCount;
   const getSqlite = (name: string) => findDatabase(name).sqlite;
   const close = async () => {
     await new Promise((resolve) => {
@@ -251,5 +254,11 @@ export const startD1RestServer = async (names: readonly string[]) => {
     });
     for (const { sqlite } of databases) sqlite.close();
   };
-  return { env, getSqlite, ...createFaults(findDatabase), close };
+  return {
+    env,
+    getRequestCount,
+    getSqlite,
+    ...createFaults(findDatabase),
+    close,
+  };
 };

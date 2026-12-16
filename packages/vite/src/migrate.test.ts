@@ -1,9 +1,12 @@
 import { spawn } from "node:child_process";
 import {
   copyFileSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,6 +23,7 @@ const reactRouterPath = path.join(
   import.meta.dirname,
   "../node_modules/.bin/react-router",
 );
+const modulesPath = path.join(import.meta.dirname, "../node_modules");
 const postgresUrl = process.env.ACME_TEST_POSTGRES_URL;
 const migrationTables = new Set(["migrations", "migration_lock"]);
 // The advisory lock id migrate.js takes on Postgres.
@@ -180,6 +184,9 @@ await buildApp(fixturePath, workerdEnv);
 const d1Directory = mkdtempSync(path.join(tmpdir(), "acme-migrate-d1-"));
 const d1Script = path.join(d1Directory, "migrate.js");
 copyFileSync(path.join(fixturePath, "build/migrate.js"), d1Script);
+// The Node build below empties build/server/, which --local reads.
+const workerdBuild = mkdtempSync(path.join(tmpdir(), "acme-migrate-build-"));
+cpSync(path.join(fixturePath, "build"), workerdBuild, { recursive: true });
 await buildApp(fixturePath);
 
 describe.each(backends)("migrate.js on $name", ({ createEnv }) => {
@@ -263,6 +270,15 @@ describe.each(backends)("migrate.js on $name", ({ createEnv }) => {
     expect(run.stderr).toContain(
       'database "audit": migration failed at 00_0001_create_entry',
     );
+    expect(await getTables(env.DEFAULT_DATABASE_URL)).toEqual([]);
+  });
+
+  it("exits 1 on --local, with nothing run", async () => {
+    const run = await runMigrate(env, ["--local"]);
+
+    expect(run).toMatchObject({ code: 1, stdout: "" });
+    expect(run.stderr).toContain("usage: migrate.js");
+    expect(run.stderr).not.toContain("--local");
     expect(await getTables(env.DEFAULT_DATABASE_URL)).toEqual([]);
   });
 
@@ -815,6 +831,126 @@ describe("migrate.js on D1, copied out of a workerd build", () => {
     expect(run.stderr).toContain(
       "no D1 database named fixture-default: a deploy creates it",
     );
+  });
+});
+
+// An app holding the workerd build, its bindings set to reach the account.
+const createLocalApp = () => {
+  const root = mkdtempSync(path.join(tmpdir(), "acme-migrate-local-"));
+  copyFileSync(
+    path.join(fixturePath, "package.json"),
+    path.join(root, "package.json"),
+  );
+  symlinkSync(modulesPath, path.join(root, "node_modules"));
+  cpSync(workerdBuild, path.join(root, "build"), { recursive: true });
+
+  const configPath = path.join(root, "build/server/wrangler.json");
+  const config = JSON.parse(readFileSync(configPath, "utf8")) as {
+    d1_databases: object[];
+  };
+  const remoteDatabases = config.d1_databases.map((entry) => {
+    return { ...entry, remote: true };
+  });
+  const remoteConfig = { ...config, d1_databases: remoteDatabases };
+  writeFileSync(configPath, JSON.stringify(remoteConfig));
+  return root;
+};
+
+describe("migrate.js --local in a workerd build", () => {
+  let root = "";
+  let server: Awaited<ReturnType<typeof startD1RestServer>>;
+
+  // From another directory, with variables that reach the fake account.
+  const runLocal = (args: string[] = []) => {
+    const script = path.join(root, "build/migrate.js");
+    const command = [script, "--local", ...args];
+    const options = { cwd: tmpdir(), env: server.env };
+    return runCommand(process.execPath, command, options);
+  };
+
+  const runShell = (command: string) => {
+    const bin = path.join(root, "node_modules/.bin");
+    const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+    return runCommand("sh", ["-c", command], { cwd: root, env });
+  };
+
+  const executeSql = (binding: string, statement: string) => {
+    const options =
+      "--local --config build/server/wrangler.json --persist-to .wrangler/state";
+    return runShell(
+      `wrangler d1 execute ${binding} ${options} --command "${statement}"`,
+    );
+  };
+
+  beforeEach(async () => {
+    root = createLocalApp();
+    server = await startD1RestServer(["fixture-default", "fixture-audit"]);
+  });
+
+  afterEach(async () => {
+    await server.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("migrates the app's local databases, never the account's", async () => {
+    const run = await runLocal();
+    const rerun = await runLocal();
+    const revert = await runLocal(["00_0001", "--db", "default"]);
+    const kept = await executeSql("DEFAULT_DB", "select * from widget");
+    const dropped = await executeSql("DEFAULT_DB", "select * from gadget");
+
+    expect(run).toMatchObject({ code: 0, stderr: "" });
+    expect(run.stdout.trim().split("\n")).toEqual([
+      "default: applying 00_0001_create_widget... done!",
+      "default: applying 00_0002_create_gadget... done!",
+      "default: applying 01_0001_create_gizmo... done!",
+      "audit: applying 00_0001_create_entry... done!",
+      "default: persisted",
+      "audit: persisted",
+    ]);
+    expect(rerun).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(revert).toMatchObject({ code: 0, stderr: "" });
+    expect(kept.code).toBe(0);
+    expect(dropped.code).toBe(1);
+    expect(server.getRequestCount()).toBe(0);
+  }, 30_000);
+
+  it("refuses to repeat a failed step, until its command is run", async () => {
+    await executeSql("AUDIT_DB", "create table entry (id integer)");
+    const failed = await runLocal(["--db", "audit"]);
+    const refused = await runLocal(["--db", "audit"]);
+    await executeSql("AUDIT_DB", "drop table entry");
+    const command = /(wrangler d1 execute .*null"); or/u.exec(refused.stderr);
+    const repair = await runShell(command?.[1] ?? "no-command");
+    const repaired = await runLocal(["--db", "audit"]);
+
+    expect(failed.code).toBe(1);
+    expect(failed.stdout).toContain("applying 00_0001_create_entry... failed!");
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(
+      "a run stopped while applying 00_0001_create_entry, leaving it half applied",
+    );
+    expect(repair.code).toBe(0);
+    expect(repaired).toMatchObject({ code: 0, stderr: "" });
+    expect(server.getRequestCount()).toBe(0);
+  }, 30_000);
+
+  it("refuses --d1-restore-on-failure", async () => {
+    const run = await runLocal(["--d1-restore-on-failure"]);
+
+    expect(run).toMatchObject({ code: 1, stdout: "" });
+    expect(run.stderr).toContain("local D1 has no Time Travel");
+    expect(server.getRequestCount()).toBe(0);
+  });
+
+  it("exits 1 when local D1 cannot start", async () => {
+    // A file where the databases' directory goes.
+    writeFileSync(path.join(root, ".wrangler"), "");
+    const run = await runLocal();
+
+    expect(run).toMatchObject({ code: 1, stdout: "" });
+    expect(run.stderr).toContain("ENOTDIR");
+    expect(server.getRequestCount()).toBe(0);
   });
 });
 

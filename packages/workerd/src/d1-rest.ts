@@ -1,5 +1,6 @@
 import { type CompiledQuery, Kysely } from "kysely";
 import { D1Dialect, batch as runBatch } from "kysely-cloudflare";
+import { openLocalD1 } from "./d1-local.ts";
 import {
   createD1RestDatabase,
   defaultApiUrl,
@@ -7,14 +8,8 @@ import {
   requestApi,
 } from "./d1-rest-client.ts";
 
-// Node only: workerd's types leave `process` untyped.
-const readEnv = (name: string) => {
-  const { env } = process as { env: Record<string, string | undefined> };
-  return env[name] ?? "";
-};
-
 const readRequiredEnv = (name: string) => {
-  const value = readEnv(name);
+  const value = process.env[name] ?? "";
   if (value === "") throw new Error(`${name} is not set`);
 
   return value;
@@ -59,7 +54,7 @@ const locateDatabase = async (name: string) => {
 
   const accountId = readRequiredEnv("CLOUDFLARE_ACCOUNT_ID");
   const apiToken = readRequiredEnv("CLOUDFLARE_API_TOKEN");
-  const baseUrl = readEnv("CLOUDFLARE_API_BASE_URL");
+  const baseUrl = process.env.CLOUDFLARE_API_BASE_URL ?? "";
   const apiUrl = baseUrl === "" ? defaultApiUrl : baseUrl;
   const accountUrl = `${apiUrl}/accounts/${accountId}`;
   const databaseId = await findDatabaseId(accountUrl, apiToken, databaseName);
@@ -75,7 +70,26 @@ const getLocation = (name: string) => {
   return location;
 };
 
+// Set for the whole process by `--local`: nothing then calls the REST API.
+let openingLocalD1: ReturnType<typeof openLocalD1> | undefined;
+
+/**
+ * Switches every export here to the app's local D1 databases.
+ *
+ * Returns what closes them: until then, the process cannot exit.
+ */
+export const openLocalDatabases = async () => {
+  openingLocalD1 ??= openLocalD1();
+  const { dispose } = await openingLocalD1;
+  return dispose;
+};
+
 const openDatabase = async (name: string) => {
+  if (openingLocalD1) {
+    const { getDatabase } = await openingLocalD1;
+    return getDatabase(name);
+  }
+
   const { accountId, databaseId, apiToken, apiUrl } = await getLocation(name);
   return createD1RestDatabase({ accountId, databaseId, apiToken, apiUrl });
 };
@@ -92,6 +106,7 @@ const readBookmark = (body: Record<string, unknown>) => {
  * A Time Travel bookmark of the database, and how to restore it.
  *
  * A restore overwrites every write made since, the app's included.
+ * Null for local databases, which have no Time Travel.
  *
  * @param knownBookmark Defaults to a new bookmark of the current state.
  */
@@ -99,6 +114,8 @@ export const createRestorePoint = async (
   name: string,
   knownBookmark?: string,
 ) => {
+  if (openingLocalD1) return null;
+
   const { apiToken, databaseName, databaseUrl } = await getLocation(name);
   const bookmarkUrl = `${databaseUrl}/time_travel/bookmark`;
   const bookmark =

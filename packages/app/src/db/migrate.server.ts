@@ -1,6 +1,6 @@
 import type { Kysely } from "kysely";
 import type { Migration } from "kysely/migration";
-import { getDbKind as getRuntimeDbKind } from "#runtime/db";
+import { getDbKind as getRuntimeDbKind, openLocalDatabases } from "#runtime/db";
 import { checkMigrationNames } from "@acme/shared/rules";
 import { migrateDatabases } from "./migrator.server.ts";
 
@@ -83,8 +83,8 @@ const checkDowns = (database: string, migrations: Migrations) => {
   }
 };
 
-const usage =
-  "usage: migrate.js [<target>] [--db <name>] [--d1-restore-on-failure] [--no-color]";
+const localUsage = openLocalDatabases === null ? "" : " [--local]";
+const usage = `usage: migrate.js [<target>] [--db <name>] [--d1-restore-on-failure]${localUsage} [--no-color]`;
 
 // workerd, where the D1 tests run, has no `parseArgs` from node:util.
 const parseMigrateArgs = (args: readonly string[]) => {
@@ -238,22 +238,52 @@ const getErrorLines = (error: unknown): string[] => {
   return [error.message, ...causeLines.map((line) => `  ${line}`)];
 };
 
+const reportError = (error: unknown) => {
+  const lines = getErrorLines(error);
+  console.error(lines.join("\n"));
+  process.exitCode = 1;
+};
+
+const openForScript = async (
+  openDatabases: NonNullable<typeof openLocalDatabases>,
+) => {
+  try {
+    return await openDatabases();
+  } catch (error) {
+    reportError(error);
+    // A local D1 that fails to start leaves handles that nothing can close.
+    // oxlint-disable-next-line unicorn/no-process-exit
+    return process.exit();
+  }
+};
+
 /**
  * Runs `migrate()` on `process.argv`, as `build/server/migrate.js` does.
  *
+ * On D1, `--local` migrates the dev servers' databases, not the deployed ones.
  * Sets exit code 1 on any failure; `getDb()` closes the databases on exit.
  */
 export const runMigrateScript = async (
   migrationsByDatabase: Record<string, Migrations>,
 ) => {
+  const scriptArgs = process.argv.slice(2);
+  let args = scriptArgs.filter((arg) => arg !== "--no-color");
+  let closeLocalDatabases: (() => Promise<void>) | undefined;
   try {
-    const scriptArgs = process.argv.slice(2);
-    const args = scriptArgs.filter((arg) => arg !== "--no-color");
+    // Elsewhere `--local` stays in `args`, which migrate() then refuses.
+    if (openLocalDatabases !== null && args.includes("--local")) {
+      if (args.includes("--d1-restore-on-failure")) {
+        const message =
+          "--local takes no --d1-restore-on-failure: local D1 has no Time Travel";
+        throw new Error(message);
+      }
+      args = args.filter((arg) => arg !== "--local");
+      closeLocalDatabases = await openForScript(openLocalDatabases);
+    }
     const writeProgress = createProgressWriter(hasColors(scriptArgs));
     await migrate(migrationsByDatabase, args, writeProgress);
   } catch (error) {
-    const lines = getErrorLines(error);
-    console.error(lines.join("\n"));
-    process.exitCode = 1;
+    reportError(error);
   }
+  await closeLocalDatabases?.().catch(reportError);
 };
