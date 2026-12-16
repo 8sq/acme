@@ -17,7 +17,6 @@ import { isWorkerd, readAppPackage } from "./utils.ts";
 
 const migrateEntryId = "virtual:acme/migrate";
 const resolvedMigrateEntryId = `\0${migrateEntryId}`;
-const serverBuildId = "virtual:react-router/server-build";
 const appDbModule = "@acme/app/db";
 
 // Dotfiles are editor and OS litter, never migrations.
@@ -263,7 +262,7 @@ export const createMigratePlugin = (databases: readonly string[]): Plugin => {
       if (!migrations || isWorkerd) return;
 
       const define = { __ACME_APP_MAJOR__: String(readAppMajor(root)) };
-      const input = { index: serverBuildId, "acme-migrate": migrateEntryId };
+      const input = { "acme-migrate": migrateEntryId };
       const build = { rolldownOptions: { input } };
       return { define, environments: { ssr: { build } } };
     },

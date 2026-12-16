@@ -29,6 +29,10 @@ RUN mkdir /var/lib/ygoma && chown node:node /var/lib/ygoma
 VOLUME /var/lib/ygoma
 USER node
 EXPOSE 3000
+# Behind an HTTPS proxy, set PUBLIC_ORIGIN to the address browsers use, such as
+# https://yugioh.ma. Page forms sent from any other address answer 400.
+# Without authMiddleware, posts from http:// on that same host still pass.
+
 # Through node: the slim image has neither curl nor wget.
 # Plain /_health, not ?full: liveness must not mark a degraded app unhealthy.
 # The start period covers a long migration: the server only listens after it.

@@ -1,0 +1,6 @@
+{
+  "name": "acme-fixture-page-forms",
+  "main": "../../../workerd/src/worker.ts",
+  "compatibility_date": "2026-10-12",
+  "assets": { "binding": "ASSETS", "run_worker_first": true }
+}

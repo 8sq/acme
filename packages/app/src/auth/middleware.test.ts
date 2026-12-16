@@ -8,6 +8,7 @@ import {
   type ServerBuild,
 } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runtime } from "#runtime";
 import { getDb } from "#runtime/db";
 import {
   authMiddleware,
@@ -120,7 +121,11 @@ const resetTables = async () => {
   await createAuth.up(getDb("default"));
 };
 
+// The shell running the tests may set PUBLIC_ORIGIN.
+runtime.publicOrigin = null;
+
 const restore = () => {
+  runtime.publicOrigin = null;
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -555,6 +560,28 @@ describe("cross-site posts", () => {
     expect(await response.text()).toBe("ok");
   });
 
+  it.each([
+    { origin: "https://ygoma.test", status: 200 },
+    { origin: "http://ygoma.test", status: 403 },
+    { origin: "https://ygoma.test:8443", status: 403 },
+    { origin: "https://other.ygoma.test", status: 403 },
+    { origin: "http://app:3000", status: 403 },
+    { origin: "null", status: 403 },
+  ])("answer $status to $origin with a public origin", async (post) => {
+    runtime.publicOrigin = "https://ygoma.test";
+    const app = createApp({ action: () => "ok" });
+    const requests = [host, "app:3000"].map((proxiedHost) => {
+      const headers = { Origin: post.origin, Host: proxiedHost };
+      return app(createRequest("/resource", { method: "POST", headers }));
+    });
+    const responses = await Promise.all(requests);
+
+    expect(responses.map(({ status }) => status)).toEqual([
+      post.status,
+      post.status,
+    ]);
+  });
+
   it.each(["/page", "/page.data"])(
     "are refused on %s without an Origin",
     async (path) => {
@@ -579,6 +606,22 @@ describe("cross-site posts", () => {
 
     expect(response.status).toBe(status);
   });
+
+  it.each([
+    { origin: "http://ygoma.test", status: 403 },
+    { origin: "https://ygoma.test", status: 200 },
+  ])(
+    "answer $status to a WebSocket from $origin with a public origin",
+    async (handshake) => {
+      runtime.publicOrigin = "https://ygoma.test";
+      const { origin, status } = handshake;
+      const headers = { Upgrade: "websocket", Origin: origin, Host: host };
+      const app = createApp({ loader: () => "ok" });
+      const response = await app(createRequest("/resource", { headers }));
+
+      expect(response.status).toBe(status);
+    },
+  );
 
   it("leaves a cross-site link signed in", async () => {
     const { user, cookie } = await signInAda();
