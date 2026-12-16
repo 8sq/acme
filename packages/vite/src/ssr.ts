@@ -13,7 +13,7 @@ export const createSsrPlugin = (): Plugin => ({
       // refuses `external`.
       external: isWorkerd ? [] : ["better-sqlite3", "pg"],
       // Bundled so apps need not depend on what @acme/app/server imports.
-      noExternal: ["isbot"],
+      noExternal: ["isbot", "openid-client", "oauth4webapi", "jose"],
     },
   }),
 });
