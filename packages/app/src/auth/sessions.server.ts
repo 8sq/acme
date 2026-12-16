@@ -8,13 +8,13 @@ const maxExpiredDeletes = 100;
 
 // The dev server only: phones on the LAN and Safari refuse `Secure` on http.
 const getCookieName = () => {
-  return import.meta.env.DEV ? "session" : "__Host-session";
+  return __ACME_DEV_SERVER__ ? "session" : "__Host-session";
 };
 
 const serializeCookie = (value: string, maxAge: number) => {
   const attributes = `Max-Age=${maxAge}; Path=/; HttpOnly; SameSite=Lax`;
   const cookie = `${getCookieName()}=${value}; ${attributes}`;
-  return import.meta.env.DEV ? cookie : `${cookie}; Secure`;
+  return __ACME_DEV_SERVER__ ? cookie : `${cookie}; Secure`;
 };
 
 export const setsSessionCookie = (headers: Headers) => {

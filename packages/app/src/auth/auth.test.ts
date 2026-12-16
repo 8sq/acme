@@ -166,7 +166,7 @@ describe("sessions", () => {
 
   afterEach(() => {
     vi.useRealTimers();
-    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -182,7 +182,7 @@ describe("sessions", () => {
   });
 
   it("uses a __Host- cookie outside the dev server", async () => {
-    vi.stubEnv("DEV", false);
+    vi.stubGlobal("__ACME_DEV_SERVER__", false);
     const { id } = await findOrCreateUser(ada);
     const cookie = await signIn(createRequest(), id);
 

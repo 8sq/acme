@@ -12,6 +12,7 @@ const exclude = [serverTests];
 const define = {
   __ACME_DATABASES__: JSON.stringify(["default", "audit"]),
   __ACME_APP_MAJOR__: "1",
+  __ACME_DEV_SERVER__: "true",
 };
 const postgresUrl = process.env.ACME_TEST_POSTGRES_URL;
 

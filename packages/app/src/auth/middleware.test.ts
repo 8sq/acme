@@ -122,7 +122,7 @@ const resetTables = async () => {
 
 const restore = () => {
   vi.useRealTimers();
-  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 };
 
@@ -239,7 +239,7 @@ describe("session renewal", () => {
     { name: "near expiry", time: "2026-01-30T23:59:59.999Z", isRenewed: true },
     { name: "expired", time: "2026-01-31T00:00:00.000Z", isRenewed: false },
   ])("at $name, renews: $isRenewed", async ({ time, isRenewed }) => {
-    vi.stubEnv("DEV", false);
+    vi.stubGlobal("__ACME_DEV_SERVER__", false);
     setTime("2026-01-01");
     const { cookie } = await signInAda();
     const before = await getExpiries();
