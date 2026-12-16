@@ -17,8 +17,11 @@ if [ "$MIGRATE_ON_START" != "false" ]; then
   [ -z "$stopped" ] || stop
   wait "$migration"
   status=$?
-  # A signal ends the first wait early, with the migration still running.
-  [ -z "$stopped" ] || wait "$migration"
+  # Each signal ends a wait early, with the migration still running.
+  while kill -0 "$migration" 2> /dev/null; do
+    wait "$migration"
+    status=$?
+  done
   trap - TERM INT
 
   if [ -n "$stopped" ]; then
