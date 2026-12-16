@@ -1,5 +1,5 @@
 name: Probe Docker
-description: Run an image, probe it, wait until healthy, then require a clean exit on SIGTERM.
+description: Run an image on an empty database, probe it, require a migration and a clean exit on SIGTERM.
 
 inputs:
   image:
@@ -48,7 +48,7 @@ runs:
         sha: ${{ inputs.sha }}
         timeout-seconds: 30
 
-    # 60s: a failing check turns unhealthy after its start period and retries.
+    # 60s: a failing check only reads "starting" until its 5 min start period ends.
     - name: Wait until healthy
       shell: bash
       env:
@@ -66,6 +66,17 @@ runs:
         done
         echo "::error::$CONTAINER health is ${health:-unknown}, expected healthy."
         exit 1
+
+    - name: Check migration
+      shell: bash
+      env:
+        CONTAINER: ${{ inputs.container }}
+      run: |
+        logs=$(docker logs "$CONTAINER" 2>&1)
+        if ! grep -q ': persisted$' <<< "$logs"; then
+          echo "::error::$CONTAINER did not migrate its empty database on start."
+          exit 1
+        fi
 
     - name: Stop container
       shell: bash
