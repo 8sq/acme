@@ -64,3 +64,57 @@ export const createAuth = {
     ]);
   },
 };
+
+/**
+ * Creates `password_accounts`, and deletes the test login's users.
+ *
+ * Never changes once shipped: later changes are new exports.
+ */
+export const createPasswordAccounts = {
+  up: async (db: MigrationDb) => {
+    const createAccounts = db.schema
+      .createTable("password_accounts")
+      .addColumn("user_id", "text", (column) => {
+        return column
+          .notNull()
+          .primaryKey()
+          .references("users.id")
+          .onDelete("cascade");
+      })
+      // Sign-in tells them apart by the `@`; both are stored lowercase.
+      .addColumn("username", "text", (column) => {
+        return column
+          .notNull()
+          .unique()
+          .check(sql`username not like '%@%' and username = lower(username)`);
+      })
+      .addColumn("email", "text", (column) => {
+        return column
+          .notNull()
+          .unique()
+          .check(sql`email like '%_@_%' and email = lower(email)`);
+      })
+      .addColumn("email_verified_at", "text")
+      .addColumn("password_hash", "text", (column) => column.notNull())
+      // Bumped by a password change only: a rehash keeps the same password.
+      .addColumn("generation", "integer", (column) => column.notNull())
+      .addColumn("updated_at", "text", (column) => column.notNull());
+    // Their logins and sessions go too. Preview databases outlive deploys.
+    const testUsers = db
+      .selectFrom("logins")
+      .select("user_id")
+      .where("provider", "=", "test");
+    const deleteTestUsers = db.deleteFrom("users").where("id", "in", testUsers);
+
+    await batch(db, [createAccounts.compile(), deleteTestUsers.compile()]);
+  },
+  // Their users go too: they would keep sessions without a way to sign in.
+  down: async (db: MigrationDb) => {
+    const passwordUsers = db.selectFrom("password_accounts").select("user_id");
+    const deleteUsers = db.deleteFrom("users").where("id", "in", passwordUsers);
+    await batch(db, [
+      deleteUsers.compile(),
+      db.schema.dropTable("password_accounts").compile(),
+    ]);
+  },
+};
