@@ -1,10 +1,16 @@
 import { runtime } from "#runtime";
 import { addHealthCheck } from "../server/health.ts";
 import { type AuthProvider, createOidcProvider } from "./oidc.server.ts";
+import {
+  type PasswordConfig,
+  readPasswordConfig,
+  readVariable,
+} from "./password-config.server.ts";
 
 interface AuthConfig {
   providers: Map<string, AuthProvider>;
   hasTestLogin: boolean;
+  password: PasswordConfig | null;
   problems: string[];
 }
 
@@ -17,12 +23,6 @@ const defaults = new Map([
   ["google", { issuer: "https://accounts.google.com", label: "Google" }],
   ["oidc", { issuer: undefined, label: "Single sign-on" }],
 ]);
-
-// Empty is unset: CI and compose files pass empty for a missing value.
-const readVariable = (env: Record<string, unknown>, name: string) => {
-  const value = env[name];
-  return typeof value === "string" && value !== "" ? value : undefined;
-};
 
 const isValidIssuer = (issuer: string) => {
   const url = URL.parse(issuer);
@@ -48,8 +48,8 @@ const readProviderNames = (
 
     if (!upperNamePattern.test(upperName)) {
       problems.push(`${variable}: a name is letters and digits, no "_"`);
-    } else if (upperName === "TEST") {
-      problems.push(`${variable}: AUTH_TEST_* is reserved for the test login`);
+    } else if (upperName === "TEST" || upperName === "PASSWORD") {
+      problems.push(`${variable}: AUTH_${upperName}_* is reserved`);
     } else {
       names.add(upperName.toLowerCase());
     }
@@ -130,13 +130,15 @@ const parseAuthConfig = (env: Record<string, unknown>): AuthConfig => {
   }
 
   const hasTestLogin = readTestLogin(env, names.size > 0, problems);
-  if (problems.length === 0) return { providers, hasTestLogin, problems };
+  const password = readPasswordConfig(env, problems);
+  const config = { providers, hasTestLogin, password, problems };
+  if (problems.length === 0) return config;
 
   const message = `invalid auth config:\n${problems.join("\n")}`;
   if (runtime.name === "node") throw new Error(message);
 
   console.error(`${message}\nThe sign-ins named above are off.`);
-  return { providers, hasTestLogin, problems };
+  return config;
 };
 
 // By env object: one parse per isolate, and a new one when a test swaps it.
@@ -174,4 +176,12 @@ export const getAuthProviders = () => {
  */
 export const hasTestLogin = () => {
   return getAuthConfig().hasTestLogin;
+};
+
+/**
+ * Null when password sign-in is off, for the sign-in forms.
+ */
+export const getPasswordLogin = () => {
+  const { password } = getAuthConfig();
+  return password && { canSignUp: password.canSignUp };
 };

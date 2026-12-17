@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { createRequestHandler, type ServerBuild } from "react-router";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const packagePath = path.join(import.meta.dirname, "..");
 const fixturePath = path.join(packagePath, "fixtures/session-cookie");
@@ -11,7 +12,12 @@ const reactRouterPath = path.join(
 );
 
 describe("a build with NODE_ENV=development", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("sends the secure session cookie", async () => {
+    vi.stubEnv("AUTH_PASSWORD_PEPPER", randomBytes(32).toString("base64url"));
     execFileSync(reactRouterPath, ["build"], {
       cwd: fixturePath,
       env: { ...process.env, NODE_ENV: "development" },

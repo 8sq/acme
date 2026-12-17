@@ -235,7 +235,7 @@ describe("the test login", () => {
     { env: { ACME_TEST_LOGIN: "enabled" }, isOn: false },
   ])("is on in a Worker with $env: $isOn", async ({ env, isOn }) => {
     vi.stubGlobal("__ACME_DEV_SERVER__", false);
-    setEnv(env);
+    setEnv({ ...env, AUTH_PASSWORD: "off" });
 
     expect(hasTestLogin()).toBe(isOn);
     expect(await getAuthHealth()).toBe(isOn ? "pass" : "fail");

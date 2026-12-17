@@ -58,6 +58,7 @@ export default defineConfig({
           cloudflareTest({
             miniflare: {
               compatibilityDate: "2026-10-12",
+              compatibilityFlags: ["nodejs_compat"],
               d1Databases: ["DEFAULT_DB", "AUDIT_DB"],
             },
           }),

@@ -199,7 +199,7 @@ describe("a sign-in", () => {
 
   it("uses __Host- cookies outside the dev server", async () => {
     vi.stubGlobal("__ACME_DEV_SERVER__", false);
-    setOidcEnv();
+    setOidcEnv({ AUTH_PASSWORD: "off" });
     runtime.publicOrigin = runtime.name === "node" ? origin : null;
     const browser = createBrowser();
     const response = await browser.post("/auth/oidc/start");

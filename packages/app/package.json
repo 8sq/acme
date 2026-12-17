@@ -12,6 +12,10 @@
       "workerd": "@acme/workerd/db",
       "d1-rest": "@acme/workerd/d1-rest",
       "default": "@acme/node/db"
+    },
+    "#runtime/password": {
+      "workerd": "@acme/workerd/password",
+      "default": "@acme/node/password"
     }
   },
   "exports": {
