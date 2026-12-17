@@ -228,7 +228,7 @@ jobs:
           node build/migrate.js --local
 
       # Probed on every run, so forks (no token, no deploy) are probed too.
-      # A throwaway pepper: the probe only needs password sign-in to start.
+      # A throwaway pepper, so the probe starts password sign-in as deploys do.
       - name: Start local worker
         working-directory: apps/${{ inputs.app }}
         run: |
@@ -443,13 +443,20 @@ jobs:
           if [ "$DEPLOY_ENV" = "preview" ]; then
             add_secret ACME_TEST_LOGIN enabled
             # Once per preview Worker: a second pepper would lock out its accounts.
-            errors="$RUNNER_TEMP/secret-list.log"
-            if listed=$(pnpm exec wrangler secret list --name "$WORKER" --format json 2> "$errors"); then
-              has_pepper=$(jq -r 'any(.[]; .name == "AUTH_PASSWORD_PEPPER")' <<< "$listed")
-            else
-              # Only Cloudflare's "Worker not found" may lead to a new pepper.
-              grep -qF "[code: 10007]" "$errors" || { cat "$errors" && exit 1; }
+            # The API, not wrangler: wrangler rewords the error and drops its code.
+            listed="$RUNNER_TEMP/secret-list.json"
+            status=$(curl -s -o "$listed" -w '%{http_code}' \
+              -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+              "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$WORKER/secrets" || true)
+            if [ "$status" = 200 ] && jq -e '.success == true' "$listed" > /dev/null; then
+              has_pepper=$(jq -r 'any(.result[]; .name == "AUTH_PASSWORD_PEPPER")' "$listed")
+            # Only Cloudflare's "Worker not found" may lead to a new pepper.
+            elif [ "$status" = 404 ] && jq -e 'any(.errors[]?; .code == 10007)' "$listed" > /dev/null; then
               has_pepper=false
+            else
+              echo "::error::Listing the secrets of $WORKER failed with HTTP $status."
+              cat "$listed" 2> /dev/null
+              exit 1
             fi
             if [ "$has_pepper" = "false" ]; then
               pepper=$(openssl rand 32 | basenc --base64url | tr -d =)

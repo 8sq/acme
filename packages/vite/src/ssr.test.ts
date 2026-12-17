@@ -1,5 +1,4 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { request } from "node:http";
 import { type AddressInfo, createServer } from "node:net";
@@ -9,15 +8,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 const fixturePath = path.join(import.meta.dirname, "../fixtures/page-forms");
 const binPath = path.join(import.meta.dirname, "../node_modules/.bin");
 const publicOrigin = "https://ygoma.test";
-const pepper = randomBytes(32).toString("base64url");
 
 const start = (command: string[], env: object = {}) => {
   const [name = "", ...args] = command;
-  const inherited = {
-    ...process.env,
-    PUBLIC_ORIGIN: undefined,
-    AUTH_PASSWORD_PEPPER: pepper,
-  };
+  const inherited = { ...process.env, PUBLIC_ORIGIN: undefined };
   const child = spawn(path.join(binPath, name), args, {
     cwd: fixturePath,
     env: { ...inherited, NODE_ENV: "production", ...env },
@@ -233,8 +227,8 @@ describe("an invalid auth config", () => {
       problem: "ACME_TEST_LOGIN works on Node in the dev server only",
     },
     {
-      env: { AUTH_PASSWORD_PEPPER: "" },
-      problem: "AUTH_PASSWORD_PEPPER is needed unless AUTH_PASSWORD=off",
+      env: { AUTH_PASSWORD_PEPPER: "short" },
+      problem: "AUTH_PASSWORD_PEPPER must be base64url",
     },
   ])("stops the start: $problem", async ({ env, problem }) => {
     const { child, getOutput } = await startServer(env);

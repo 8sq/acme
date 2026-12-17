@@ -25,12 +25,6 @@ const getDevPepper = () => {
 };
 export const devPepperId = "9c42c55e";
 
-const canSignUpByMode = new Map([
-  ["on", true],
-  ["sign-in-only", false],
-  ["off", null],
-]);
-
 // Empty is unset: CI and compose files pass empty for a missing value.
 export const readVariable = (env: Record<string, unknown>, name: string) => {
   const value = env[name];
@@ -90,41 +84,50 @@ const readSwitch = (
   return null;
 };
 
-// Null when off, or when its variables have problems.
+// Null when no pepper is set, or when its variables have problems.
 export const readPasswordConfig = (
   env: Record<string, unknown>,
   problems: string[],
 ): PasswordConfig | null => {
   const count = problems.length;
-  const modes = [...canSignUpByMode.keys()];
-  const mode = readSwitch(env, "AUTH_PASSWORD", modes, problems);
+  const isPepperUnset = readVariable(env, "AUTH_PASSWORD_PEPPER") === undefined;
+  const devPepper = isPepperUnset ? getDevPepper() : null;
+  const previousPepper = readPepper(
+    env,
+    "AUTH_PASSWORD_PEPPER_PREVIOUS",
+    problems,
+  );
+  // A previous pepper left alone means the current one went missing.
+  if (isPepperUnset && devPepper === null) {
+    if (previousPepper) {
+      problems.push("AUTH_PASSWORD_PEPPER_PREVIOUS needs AUTH_PASSWORD_PEPPER");
+    }
+    return null;
+  }
+
+  const pepper =
+    devPepper === null
+      ? readPepper(env, "AUTH_PASSWORD_PEPPER", problems)
+      : parsePepper(devPepper);
+  const signUp = readSwitch(
+    env,
+    "AUTH_PASSWORD_SIGN_UP",
+    ["on", "off"],
+    problems,
+  );
   const breachCheck = readSwitch(
     env,
     "AUTH_PASSWORD_BREACH_CHECK",
     ["on", "off"],
     problems,
   );
-  const canSignUp = canSignUpByMode.get(mode ?? "off") ?? null;
-  if (canSignUp === null) return null;
-
-  const pepper =
-    readPepper(env, "AUTH_PASSWORD_PEPPER", problems) ??
-    parsePepper(getDevPepper() ?? "");
-  const previousPepper = readPepper(
-    env,
-    "AUTH_PASSWORD_PEPPER_PREVIOUS",
-    problems,
-  );
-  const isPepperUnset = readVariable(env, "AUTH_PASSWORD_PEPPER") === undefined;
-  if (pepper === null && isPepperUnset) {
-    problems.push("AUTH_PASSWORD_PEPPER is needed unless AUTH_PASSWORD=off");
-  }
   if (pepper && previousPepper?.id === pepper.id) {
     const rule = "must differ from AUTH_PASSWORD_PEPPER";
     problems.push(`AUTH_PASSWORD_PEPPER_PREVIOUS ${rule}`);
   }
   if (problems.length > count || pepper === null) return null;
 
+  const canSignUp = signUp === "on";
   const checksBreaches = breachCheck === "on";
   return { canSignUp, checksBreaches, pepper, previousPepper };
 };

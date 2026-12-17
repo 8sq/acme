@@ -53,7 +53,7 @@ jobs:
         id: build
         run: docker build -f "apps/$APP/Dockerfile" --build-arg "APP_REVISION=$HEAD_SHA" -t "$APP" .
 
-      # Throwaway: the probes only need password sign-in to start.
+      # Throwaway, so the probes start password sign-in as a real setup would.
       - name: Generate a pepper
         run: echo "AUTH_PASSWORD_PEPPER=$(openssl rand 32 | basenc --base64url | tr -d =)" >> "$GITHUB_ENV"
 

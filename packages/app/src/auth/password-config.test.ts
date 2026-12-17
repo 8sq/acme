@@ -45,11 +45,10 @@ describe("the password config", () => {
 
   it.each([
     { env: {}, login: { canSignUp: true } },
-    { env: { AUTH_PASSWORD: "" }, login: { canSignUp: true } },
-    { env: { AUTH_PASSWORD: "on" }, login: { canSignUp: true } },
-    { env: { AUTH_PASSWORD: "sign-in-only" }, login: { canSignUp: false } },
-    { env: { AUTH_PASSWORD: "off" }, login: null },
-  ])("reads $env as $login", ({ env, login }) => {
+    { env: { AUTH_PASSWORD_SIGN_UP: "" }, login: { canSignUp: true } },
+    { env: { AUTH_PASSWORD_SIGN_UP: "on" }, login: { canSignUp: true } },
+    { env: { AUTH_PASSWORD_SIGN_UP: "off" }, login: { canSignUp: false } },
+  ])("with a pepper, reads $env as $login", ({ env, login }) => {
     setEnv({ AUTH_PASSWORD_PEPPER: pepper, ...env });
     expect(getPasswordLogin()).toEqual(login);
   });
@@ -88,8 +87,8 @@ describe("the password config", () => {
 
   it.each([
     {
-      env: { AUTH_PASSWORD: "yes" },
-      problem: 'AUTH_PASSWORD must be one of "on", "sign-in-only", "off"',
+      env: { AUTH_PASSWORD_SIGN_UP: "no" },
+      problem: 'AUTH_PASSWORD_SIGN_UP must be one of "on", "off"',
     },
     {
       env: { AUTH_PASSWORD_BREACH_CHECK: "false" },
@@ -148,12 +147,8 @@ describe("the password config", () => {
 
   it.each([
     {
-      env: {},
-      problem: "AUTH_PASSWORD_PEPPER is needed unless AUTH_PASSWORD=off",
-    },
-    {
-      env: { AUTH_PASSWORD_BREACH_CHECK: "no" },
-      problem: "AUTH_PASSWORD_PEPPER is needed unless AUTH_PASSWORD=off",
+      env: { AUTH_PASSWORD_PEPPER_PREVIOUS: pepper },
+      problem: "AUTH_PASSWORD_PEPPER_PREVIOUS needs AUTH_PASSWORD_PEPPER",
     },
     {
       env: { AUTH_PASSWORD_PEPPER: devPepper },
@@ -172,10 +167,15 @@ describe("the password config", () => {
     expect(readProblems()).toContain(problem);
   });
 
-  it("needs no pepper when off", async () => {
+  it.each([
+    {},
+    { AUTH_PASSWORD_PEPPER: "" },
+    { AUTH_PASSWORD_SIGN_UP: "off", AUTH_PASSWORD_BREACH_CHECK: "off" },
+  ])("outside the dev server, is off without a pepper: %j", async (env) => {
     vi.stubGlobal("__ACME_DEV_SERVER__", false);
-    setEnv({ AUTH_PASSWORD: "off" });
+    setEnv(env);
 
+    expect(getPasswordLogin()).toBeNull();
     expect(getAuthConfig().problems).toEqual([]);
     expect(await getAuthHealth()).toBe("pass");
   });

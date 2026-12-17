@@ -35,10 +35,10 @@ EXPOSE 3000
 # Sign-in, beside PUBLIC_ORIGIN: AUTH_GOOGLE_CLIENT_ID and _CLIENT_SECRET, or for
 # a self-hosted OpenID provider AUTH_OIDC_CLIENT_ID, _CLIENT_SECRET, _ISSUER.
 # Renaming them, or swapping the provider behind an issuer, makes new accounts.
-# Password sign-in is on, and anyone may sign up. Beside a restricted provider,
-# set AUTH_PASSWORD to sign-in-only or off. It needs AUTH_PASSWORD_PEPPER, from
+# Password sign-in: set AUTH_PASSWORD_PEPPER, from
 # openssl rand 32 | basenc --base64url | tr -d =, kept apart from database
 # backups. Losing the pepper locks out every password user.
+# Anyone may sign up; AUTH_PASSWORD_SIGN_UP=off closes it.
 # Each password hash takes 128 MiB, and 2 run at once.
 
 # Through node: the slim image has neither curl nor wget.
