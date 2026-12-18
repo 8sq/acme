@@ -5,6 +5,8 @@ import { asText, getAuthDb } from "./users.server.ts";
 
 export interface PasswordAccount {
   userId: string;
+  username: string;
+  email: string;
   passwordHash: string;
   generation: number;
 }
@@ -127,13 +129,25 @@ export const createPasswordAccount = async (
   return created;
 };
 
+const accountColumns = [
+  "user_id",
+  "username",
+  "email",
+  "password_hash",
+  "generation",
+] as const;
+
 const toAccount = (row: {
   user_id: string;
+  username: string;
+  email: string;
   password_hash: string;
   generation: number;
 }): PasswordAccount => {
   return {
     userId: row.user_id,
+    username: row.username,
+    email: row.email,
     passwordHash: row.password_hash,
     generation: row.generation,
   };
@@ -143,7 +157,7 @@ export const findPasswordAccount = async (identifier: string) => {
   const column = identifier.includes("@") ? "email" : "username";
   const row = await getAuthDb()
     .selectFrom("password_accounts")
-    .select(["user_id", "password_hash", "generation"])
+    .select(accountColumns)
     .where(column, "=", identifier)
     .executeTakeFirst();
   return row ? toAccount(row) : null;
@@ -152,7 +166,7 @@ export const findPasswordAccount = async (identifier: string) => {
 export const findUserPasswordAccount = async (userId: string) => {
   const row = await getAuthDb()
     .selectFrom("password_accounts")
-    .select(["user_id", "password_hash", "generation"])
+    .select(accountColumns)
     .where("user_id", "=", userId)
     .executeTakeFirst();
   return row ? toAccount(row) : null;

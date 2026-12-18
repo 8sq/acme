@@ -7,51 +7,13 @@ import {
   createTestIssuer,
   type TestIssuer,
 } from "../../testing/sign-in.ts";
+import { type Browser, createBrowser, origin } from "../../testing/browser.ts";
 import { createAuth } from "./migrations.server.ts";
 import { getSilentRedirect } from "./silent.server.ts";
 import { getAuthDb } from "./users.server.ts";
 
-const origin = "http://ygoma.test";
 const { env: runtimeEnv } = runtime;
 const realFetch = globalThis.fetch;
-
-// Keeps cookies as a browser would, ignoring their attributes but Max-Age=0.
-const createBrowser = (app = createAuthApp()) => {
-  const jar = new Map<string, string>();
-  const send = async (url: string, init: RequestInit = {}) => {
-    const headers = new Headers(init.headers);
-    const cookie = [...jar].map(([name, value]) => `${name}=${value}`);
-    if (cookie.length > 0) headers.set("Cookie", cookie.join("; "));
-    const response = await app(
-      new Request(new URL(url, origin), { ...init, headers }),
-    );
-    for (const setCookie of response.headers.getSetCookie()) {
-      const [pair = "", ...attributes] = setCookie.split("; ");
-      const [name = "", value = ""] = pair.split("=");
-      if (attributes.includes("Max-Age=0")) {
-        jar.delete(name);
-      } else {
-        jar.set(name, value);
-      }
-    }
-    return response;
-  };
-  const post = (path: string, form: Record<string, string> = {}) => {
-    const headers = { "Sec-Fetch-Site": "same-origin" };
-    const body = new URLSearchParams(form);
-    return send(path, { method: "POST", headers, body });
-  };
-  const getSignedInUser = async () => {
-    const response = await send("/me");
-    const { user } = (await response.json()) as {
-      user: { name: string | null; email: string | null } | null;
-    };
-    return user;
-  };
-  return { jar, send, post, getSignedInUser };
-};
-
-type Browser = ReturnType<typeof createBrowser>;
 
 let issuer: TestIssuer;
 
@@ -110,7 +72,7 @@ const signInError = {
   isErrorPage: true,
   referrerPolicy: "no-referrer",
   cacheControl: "no-store",
-  csp: "default-src 'none'; frame-ancestors 'none'",
+  csp: "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
 };
 
 const readErrorPage = async (response: Response) => {

@@ -7,6 +7,7 @@ import {
   redirectTo,
   renderNotFound,
   renderPage,
+  renderTooLarge,
 } from "../flow.server.ts";
 import { checkAuthMiddleware } from "../middleware.server.ts";
 import { hasTestLogin } from "../providers.server.ts";
@@ -48,6 +49,8 @@ export const action = async ({
   if (!isTestLogin(params)) return renderNotFound();
 
   const form = await readForm(request);
+  if (form === null) return renderTooLarge();
+
   const returnTo = readReturnTo(form.get("returnTo"), getOrigin(request));
   const value = form.get("name");
   const name = typeof value === "string" ? value.trim() : "";

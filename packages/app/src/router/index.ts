@@ -28,6 +28,21 @@ const acmeRoutes: RouteConfigEntry[] = [
     file: getRouteFile("../auth/routes/sign-out.ts"),
   },
   {
+    id: "acme/auth/sign-in",
+    path: "auth/sign-in",
+    file: getRouteFile("../auth/routes/sign-in.ts"),
+  },
+  {
+    id: "acme/auth/sign-up",
+    path: "auth/sign-up",
+    file: getRouteFile("../auth/routes/sign-up.ts"),
+  },
+  {
+    id: "acme/auth/password",
+    path: "auth/password",
+    file: getRouteFile("../auth/routes/password.ts"),
+  },
+  {
     id: "acme/auth/test",
     path: "auth/:name",
     file: getRouteFile("../auth/routes/test-login.ts"),

@@ -175,15 +175,15 @@ describe("a password hash", () => {
     });
   });
 
-  it("refuses one above this server's cost, without hashing", async () => {
-    // 2^30 would take minutes: a quick answer proves nothing was hashed.
+  it("refuses one above this server's cost, hashing only the dummy", async () => {
+    // 2^30 would take minutes: a quick answer proves it was never hashed.
     const stored = forgeHash(await hash("x"), 30);
     const started = performance.now();
 
     expect(await verifyPassword("x", stored, config)).toEqual({
       result: "refused",
     });
-    expect(performance.now() - started).toBeLessThan(50);
+    expect(performance.now() - started).toBeLessThan(5000);
     const limit = `log2(N) 30 is over ${passwordCost.maxLog2N}`;
     expect(logError).toHaveBeenCalledWith(
       `a stored password hash is too costly to check: ${limit}`,

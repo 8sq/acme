@@ -81,6 +81,19 @@ const findPepper = (config: PasswordConfig, id: string) => {
   return [pepper, previousPepper].find((known) => known?.id === id) ?? null;
 };
 
+// Hashes only the dummy, so the answer is as slow as for an unknown user.
+const refuseCostlyHash = async (
+  password: string,
+  log2N: number,
+  config: PasswordConfig,
+): Promise<Verification> => {
+  const limit = `log2(N) ${log2N} is over ${passwordCost.maxLog2N}`;
+  console.error(`a stored password hash is too costly to check: ${limit}`);
+  const input = prepareInput(password, config.pepper);
+  const dummy = await scrypt(input, dummySalt, passwordCost.log2N);
+  return { result: dummy === null ? "busy" : "refused" };
+};
+
 // A null hash, for an unknown user, takes the same time.
 export const verifyPassword = async (
   password: string,
@@ -92,9 +105,7 @@ export const verifyPassword = async (
     console.error("a stored password hash is malformed");
   }
   if (parsed && parsed.log2N > passwordCost.maxLog2N) {
-    const limit = `log2(N) ${parsed.log2N} is over ${passwordCost.maxLog2N}`;
-    console.error(`a stored password hash is too costly to check: ${limit}`);
-    return { result: "refused" };
+    return refuseCostlyHash(password, parsed.log2N, config);
   }
 
   const pepper = parsed && findPepper(config, parsed.pepperId);

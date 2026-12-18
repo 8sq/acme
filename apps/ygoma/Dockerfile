@@ -40,6 +40,10 @@ EXPOSE 3000
 # backups. Losing the pepper locks out every password user.
 # Anyone may sign up; AUTH_PASSWORD_SIGN_UP=off closes it.
 # Each password hash takes 128 MiB, and 2 run at once.
+# AUTH_PASSWORD_BREACH_CHECK=off stops sending new passwords' SHA-1 prefix to
+# Have I Been Pwned. Rotate: old pepper to AUTH_PASSWORD_PEPPER_PREVIOUS, then
+# a new one. Users move on sign-in; dropping the old one locks out the rest,
+# and dumps stolen with the old one stay crackable.
 
 # Through node: the slim image has neither curl nor wget.
 # Plain /_health, not ?full: liveness must not mark a degraded app unhealthy.

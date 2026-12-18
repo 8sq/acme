@@ -233,6 +233,8 @@ describe("findPasswordAccount", () => {
     const userId = await createAda();
     expect(await findPasswordAccount(id)).toEqual({
       userId,
+      username: "ada",
+      email: "ada@example.com",
       passwordHash: "h1",
       generation: 1,
     });
@@ -270,6 +272,8 @@ describe("signInWithPassword", () => {
 
     expect(await findUserPasswordAccount(userId)).toEqual({
       userId,
+      username: "ada",
+      email: "ada@example.com",
       passwordHash: "h2",
       generation: 1,
     });
@@ -335,6 +339,8 @@ describe("changePassword", () => {
     expect(await countSessions(userId)).toBe(1);
     expect(await findUserPasswordAccount(userId)).toEqual({
       userId,
+      username: "ada",
+      email: "ada@example.com",
       passwordHash: "h2",
       generation: 2,
     });
