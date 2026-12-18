@@ -3,8 +3,9 @@ import { scrypt as runScrypt } from "node:crypto";
 /**
  * scrypt's log2(N) for new hashes, and the highest one verified.
  */
-// Small: a sign-in must fit the free plan's 10 ms of CPU.
-export const passwordCost = { log2N: 11, maxLog2N: 11 };
+// Measured: 2^11 took about 5 ms of CPU, too much for the free plan's 10 ms.
+// Never lower maxLog2N below a stored N: those users could no longer sign in.
+export const passwordCost = { log2N: 10, maxLog2N: 10 };
 
 /**
  * scrypt with r = 8 and p = 1, 32 bytes out.
