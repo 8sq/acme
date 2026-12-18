@@ -1,10 +1,15 @@
 import { runtime } from "#runtime";
 import { addHealthCheck } from "../server/health.ts";
 import { type AuthProvider, createOidcProvider } from "./oidc.server.ts";
+import {
+  type PasswordConfig,
+  readPasswordConfig,
+  readVariable,
+} from "./password-config.server.ts";
 
 interface AuthConfig {
   providers: Map<string, AuthProvider>;
-  hasTestLogin: boolean;
+  password: PasswordConfig | null;
   problems: string[];
 }
 
@@ -17,12 +22,6 @@ const defaults = new Map([
   ["google", { issuer: "https://accounts.google.com", label: "Google" }],
   ["oidc", { issuer: undefined, label: "Single sign-on" }],
 ]);
-
-// Empty is unset: CI and compose files pass empty for a missing value.
-const readVariable = (env: Record<string, unknown>, name: string) => {
-  const value = env[name];
-  return typeof value === "string" && value !== "" ? value : undefined;
-};
 
 const isValidIssuer = (issuer: string) => {
   const url = URL.parse(issuer);
@@ -48,8 +47,8 @@ const readProviderNames = (
 
     if (!upperNamePattern.test(upperName)) {
       problems.push(`${variable}: a name is letters and digits, no "_"`);
-    } else if (upperName === "TEST") {
-      problems.push(`${variable}: AUTH_TEST_* is reserved for the test login`);
+    } else if (upperName === "TEST" || upperName === "PASSWORD") {
+      problems.push(`${variable}: AUTH_${upperName}_* is reserved`);
     } else {
       names.add(upperName.toLowerCase());
     }
@@ -90,31 +89,6 @@ const readProvider = (
   return createOidcProvider({ name, label, issuer, clientId, clientSecret });
 };
 
-const readTestLogin = (
-  env: Record<string, unknown>,
-  hasProviders: boolean,
-  problems: string[],
-) => {
-  const value = readVariable(env, "ACME_TEST_LOGIN");
-  if (value === undefined) return false;
-
-  if (value !== "enabled") {
-    problems.push('ACME_TEST_LOGIN must be "enabled" or unset');
-  } else if (hasProviders) {
-    problems.push("ACME_TEST_LOGIN cannot be on beside AUTH_* providers");
-  } else if (__ACME_DEV_SERVER__) {
-    return true;
-  } else if (runtime.name === "node") {
-    problems.push("ACME_TEST_LOGIN works on Node in the dev server only");
-  } else if (readVariable(env, "BASIC_AUTH") === undefined) {
-    // Production Workers have no BASIC_AUTH: previews and staging do.
-    problems.push("ACME_TEST_LOGIN needs BASIC_AUTH");
-  } else {
-    return true;
-  }
-  return false;
-};
-
 const parseAuthConfig = (env: Record<string, unknown>): AuthConfig => {
   const problems: string[] = [];
   const names = readProviderNames(env, problems);
@@ -129,14 +103,15 @@ const parseAuthConfig = (env: Record<string, unknown>): AuthConfig => {
     problems.push("PUBLIC_ORIGIN is needed beside AUTH_* providers");
   }
 
-  const hasTestLogin = readTestLogin(env, names.size > 0, problems);
-  if (problems.length === 0) return { providers, hasTestLogin, problems };
+  const password = readPasswordConfig(env, problems);
+  const config = { providers, password, problems };
+  if (problems.length === 0) return config;
 
   const message = `invalid auth config:\n${problems.join("\n")}`;
   if (runtime.name === "node") throw new Error(message);
 
   console.error(`${message}\nThe sign-ins named above are off.`);
-  return { providers, hasTestLogin, problems };
+  return config;
 };
 
 // By env object: one parse per isolate, and a new one when a test swaps it.
@@ -170,8 +145,9 @@ export const getAuthProviders = () => {
 };
 
 /**
- * Whether `/auth/test` signs anyone in by name, as on previews.
+ * Null when password sign-in is off, for the sign-in forms.
  */
-export const hasTestLogin = () => {
-  return getAuthConfig().hasTestLogin;
+export const getPasswordLogin = () => {
+  const { password } = getAuthConfig();
+  return password && { canSignUp: password.canSignUp };
 };

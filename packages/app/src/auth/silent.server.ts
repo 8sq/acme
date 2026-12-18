@@ -9,7 +9,7 @@ import {
   serializeLoginState,
 } from "./flow.server.ts";
 import type { AuthProvider } from "./oidc.server.ts";
-import { getAuthConfig, hasTestLogin } from "./providers.server.ts";
+import { getAuthConfig } from "./providers.server.ts";
 import {
   countCookies,
   findSession,
@@ -104,8 +104,7 @@ const findSilentProvider = (request: Request) => {
     !isPageNavigation(request) ||
     skippedPaths.test(url.pathname) ||
     readCookieValues(request, "session").length > 0 ||
-    readCookieValues(request, cooldownCookie).length > 0 ||
-    hasTestLogin();
+    readCookieValues(request, cooldownCookie).length > 0;
   if (isSkipped) return null;
 
   const lastLogin = readLastLogin(request);

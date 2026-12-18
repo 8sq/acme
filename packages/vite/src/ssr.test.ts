@@ -223,8 +223,8 @@ describe("an invalid auth config", () => {
       problem: "PUBLIC_ORIGIN is needed beside AUTH_* providers",
     },
     {
-      env: { ACME_TEST_LOGIN: "enabled" },
-      problem: "ACME_TEST_LOGIN works on Node in the dev server only",
+      env: { AUTH_PASSWORD_PEPPER: "short" },
+      problem: "AUTH_PASSWORD_PEPPER must be base64url",
     },
   ])("stops the start: $problem", async ({ env, problem }) => {
     const { child, getOutput } = await startServer(env);

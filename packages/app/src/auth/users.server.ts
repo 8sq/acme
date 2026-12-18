@@ -11,8 +11,19 @@ export interface UserTable {
   created_at: string;
 }
 
+export interface PasswordAccountTable {
+  user_id: string;
+  username: string;
+  email: string;
+  email_verified_at: string | null;
+  password_hash: string;
+  generation: number;
+  updated_at: string;
+}
+
 interface AuthTables {
   users: UserTable;
+  password_accounts: PasswordAccountTable;
   logins: { provider: string; subject: string; user_id: string };
   sessions: {
     id: string;
@@ -44,7 +55,7 @@ export interface Login {
 }
 
 // Postgres cannot infer a parameter's type in a select list.
-const asText = (value: string | null = null) => {
+export const asText = (value: string | null = null) => {
   return sql<string>`cast(${value} as text)`;
 };
 

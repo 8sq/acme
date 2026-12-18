@@ -6,9 +6,11 @@ import {
 } from "react-router";
 import { authMiddleware, getUser } from "../src/auth/index.server.ts";
 import * as callbackRoute from "../src/auth/routes/callback.ts";
+import * as passwordRoute from "../src/auth/routes/password.ts";
+import * as signInRoute from "../src/auth/routes/sign-in.ts";
 import * as signOutRoute from "../src/auth/routes/sign-out.ts";
+import * as signUpRoute from "../src/auth/routes/sign-up.ts";
 import * as startRoute from "../src/auth/routes/start.ts";
-import * as testLoginRoute from "../src/auth/routes/test-login.ts";
 
 interface IdTokenChanges {
   claims?: Record<string, unknown>;
@@ -91,7 +93,9 @@ export const createAuthApp = (hasMiddleware = true) => {
   const build = {
     entry: {
       module: {
-        default: () => new Response("page"),
+        default: (_request: Request, status: number) => {
+          return new Response("page", { status });
+        },
         handleError: () => undefined,
       },
     },
@@ -112,7 +116,9 @@ export const createAuthApp = (hasMiddleware = true) => {
         callbackRoute,
       ),
       signOut: createRoute("signOut", "auth/sign-out", signOutRoute),
-      testLogin: createRoute("testLogin", "auth/:name", testLoginRoute),
+      signIn: createRoute("signIn", "auth/sign-in", signInRoute),
+      signUp: createRoute("signUp", "auth/sign-up", signUpRoute),
+      password: createRoute("password", "auth/password", passwordRoute),
     },
     assets: { routes: {}, entry: { imports: [], module: "" }, version: "1" },
     basename: "/",

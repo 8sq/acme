@@ -105,7 +105,11 @@ export const createVitestPlugins = async (
     // By default a `remote: true` binding reaches the Cloudflare account.
     remoteBindings: false,
     wrangler: { configPath },
-    miniflare: { d1Databases: databases.map((name) => getD1Binding(name)) },
+    // Miniflare drops this flag when the app's wrangler.jsonc has it too.
+    miniflare: {
+      compatibilityFlags: ["nodejs_compat"],
+      d1Databases: databases.map((name) => getD1Binding(name)),
+    },
   }));
   const configPathPlugin: Plugin = {
     name: "acme:vitest",

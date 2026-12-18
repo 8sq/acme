@@ -1,7 +1,7 @@
-import { cloudflare } from "@cloudflare/vite-plugin";
+import { cloudflare, type PluginConfig } from "@cloudflare/vite-plugin";
 import { reactRouter } from "@react-router/dev/vite";
 import type { PluginOption } from "vite";
-import { createD1Config } from "./d1.ts";
+import { getD1Databases } from "./d1.ts";
 import { checkDatabaseNames, createDatabasesPlugin } from "./databases.ts";
 import { createIdentityPlugin } from "./identity.ts";
 import { createMigratePlugin } from "./migrate.ts";
@@ -20,6 +20,26 @@ export interface Options {
   databases?: readonly string[];
 }
 
+type WorkerConfig = Parameters<
+  Extract<PluginConfig["config"], (...args: never[]) => unknown>
+>[0];
+
+// `nodejs_compat` is for `node:crypto`.
+const createWorkerConfig =
+  (names: readonly string[]) => (config: WorkerConfig) => {
+    // The plugin appends these flags to the app's, so skip one already there.
+    const compatibilityFlags = config.compatibility_flags.includes(
+      "nodejs_compat",
+    )
+      ? []
+      : ["nodejs_compat"];
+    const d1Databases = getD1Databases(names, config.name ?? "");
+    return {
+      compatibility_flags: compatibilityFlags,
+      ...(d1Databases.length > 0 && { d1_databases: d1Databases }),
+    };
+  };
+
 /**
  * React Router, Cloudflare on workerd builds, and the `__ACME_*__` globals.
  * Under Vitest, tests run on workerd with a local D1 per database.
@@ -27,11 +47,10 @@ export interface Options {
 const acme = ({ databases = [] }: Options = {}): PluginOption[] => {
   checkDatabaseNames(databases);
 
-  const d1Config = createD1Config(databases);
   const cloudflarePlugins = isWorkerd
     ? cloudflare({
         viteEnvironment: { name: "ssr" },
-        config: d1Config,
+        config: createWorkerConfig(databases),
       })
     : [];
   const reactRouterPlugins = reactRouter();

@@ -8,6 +8,8 @@ import {
 
 const stateSeconds = 10 * 60;
 const maxReturnToLength = 2000;
+// Three passwords of 256 four-byte characters, percent-encoded, fit in it.
+const maxFormBytes = 16 * 1024;
 
 interface LoginState extends LoginChecks {
   returnTo: string;
@@ -42,11 +44,40 @@ export const getCallbackUrl = (origin: string, provider: string) => {
   return `${origin}/auth/${provider}/callback`;
 };
 
-// Our forms only: multipart bodies are never parsed.
+const readBody = async (body: ReadableStream<Uint8Array>) => {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = body.getReader();
+  for (;;) {
+    // oxlint-disable-next-line no-await-in-loop -- chunks arrive in order
+    const { done, value } = await reader.read();
+    if (done) return new TextDecoder().decode(Buffer.concat(chunks));
+
+    size += value.byteLength;
+    if (size > maxFormBytes) break;
+
+    chunks.push(value);
+  }
+  await reader.cancel();
+  return null;
+};
+
+// Our forms only: multipart bodies are never parsed. Null when too large.
 export const readForm = async (request: Request) => {
   const type = request.headers.get("Content-Type") ?? "";
   const isUrlEncoded = /^application\/x-www-form-urlencoded\b/iu.test(type);
-  return new URLSearchParams(isUrlEncoded ? await request.text() : "");
+  if (!isUrlEncoded || request.body === null) return new URLSearchParams();
+
+  const length = Number(request.headers.get("Content-Length") ?? 0);
+  const text = length > maxFormBytes ? null : await readBody(request.body);
+  return text === null ? null : new URLSearchParams(text);
+};
+
+export const renderTooLarge = () => {
+  return new Response("Form too large", {
+    status: 413,
+    headers: privateHeaders,
+  });
 };
 
 export const escapeHtml = (text: string) => {
@@ -66,7 +97,8 @@ export const renderPage = (title: string, body: string, status = 200) => {
   const headers = {
     ...privateHeaders,
     "Content-Type": "text/html; charset=utf-8",
-    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    "Content-Security-Policy":
+      "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
     // Links must not leak the callback URL, with its code and state.
     "Referrer-Policy": "no-referrer",
   };

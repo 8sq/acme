@@ -10,6 +10,7 @@ import {
   redirectTo,
   renderNotFound,
   renderSignInError,
+  renderTooLarge,
   serializeLoginState,
 } from "../flow.server.ts";
 import { checkAuthMiddleware } from "../middleware.server.ts";
@@ -26,6 +27,8 @@ export const action = async ({
 
   const origin = getOrigin(request);
   const form = await readForm(request);
+  if (form === null) return renderTooLarge();
+
   const returnTo = readReturnTo(form.get("returnTo"), origin);
   const checks = createLoginChecks();
   const redirectUri = getCallbackUrl(origin, provider.name);

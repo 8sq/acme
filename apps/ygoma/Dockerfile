@@ -35,6 +35,15 @@ EXPOSE 3000
 # Sign-in, beside PUBLIC_ORIGIN: AUTH_GOOGLE_CLIENT_ID and _CLIENT_SECRET, or for
 # a self-hosted OpenID provider AUTH_OIDC_CLIENT_ID, _CLIENT_SECRET, _ISSUER.
 # Renaming them, or swapping the provider behind an issuer, makes new accounts.
+# Password sign-in: set AUTH_PASSWORD_PEPPER, from
+# openssl rand 32 | basenc --base64url | tr -d =, kept apart from database
+# backups. Losing the pepper locks out every password user.
+# Anyone may sign up; AUTH_PASSWORD_SIGN_UP=off closes it.
+# Each password hash takes 16 MiB, and 2 run at once.
+# AUTH_PASSWORD_BREACH_CHECK=off stops sending new passwords' SHA-1 prefix to
+# Have I Been Pwned. Rotate: old pepper to AUTH_PASSWORD_PEPPER_PREVIOUS, then
+# a new one. Users move on sign-in; dropping the old one locks out the rest,
+# and dumps stolen with the old one stay crackable.
 
 # Through node: the slim image has neither curl nor wget.
 # Plain /_health, not ?full: liveness must not mark a degraded app unhealthy.

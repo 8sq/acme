@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./db": "./src/db/index.ts"
+    "./db": "./src/db/index.ts",
+    "./password": "./src/password.ts"
   },
   "dependencies": {
     "kysely": "catalog:"

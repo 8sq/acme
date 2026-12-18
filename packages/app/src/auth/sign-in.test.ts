@@ -7,51 +7,13 @@ import {
   createTestIssuer,
   type TestIssuer,
 } from "../../testing/sign-in.ts";
+import { type Browser, createBrowser, origin } from "../../testing/browser.ts";
 import { createAuth } from "./migrations.server.ts";
 import { getSilentRedirect } from "./silent.server.ts";
 import { getAuthDb } from "./users.server.ts";
 
-const origin = "http://ygoma.test";
 const { env: runtimeEnv } = runtime;
 const realFetch = globalThis.fetch;
-
-// Keeps cookies as a browser would, ignoring their attributes but Max-Age=0.
-const createBrowser = (app = createAuthApp()) => {
-  const jar = new Map<string, string>();
-  const send = async (url: string, init: RequestInit = {}) => {
-    const headers = new Headers(init.headers);
-    const cookie = [...jar].map(([name, value]) => `${name}=${value}`);
-    if (cookie.length > 0) headers.set("Cookie", cookie.join("; "));
-    const response = await app(
-      new Request(new URL(url, origin), { ...init, headers }),
-    );
-    for (const setCookie of response.headers.getSetCookie()) {
-      const [pair = "", ...attributes] = setCookie.split("; ");
-      const [name = "", value = ""] = pair.split("=");
-      if (attributes.includes("Max-Age=0")) {
-        jar.delete(name);
-      } else {
-        jar.set(name, value);
-      }
-    }
-    return response;
-  };
-  const post = (path: string, form: Record<string, string> = {}) => {
-    const headers = { "Sec-Fetch-Site": "same-origin" };
-    const body = new URLSearchParams(form);
-    return send(path, { method: "POST", headers, body });
-  };
-  const getSignedInUser = async () => {
-    const response = await send("/me");
-    const { user } = (await response.json()) as {
-      user: { name: string | null; email: string | null } | null;
-    };
-    return user;
-  };
-  return { jar, send, post, getSignedInUser };
-};
-
-type Browser = ReturnType<typeof createBrowser>;
 
 let issuer: TestIssuer;
 
@@ -110,7 +72,7 @@ const signInError = {
   isErrorPage: true,
   referrerPolicy: "no-referrer",
   cacheControl: "no-store",
-  csp: "default-src 'none'; frame-ancestors 'none'",
+  csp: "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
 };
 
 const readErrorPage = async (response: Response) => {
@@ -500,7 +462,7 @@ describe("the auth routes", () => {
     expect(response.status).toBe(404);
   });
 
-  it.each(["/auth/OIDC/callback", "/auth/test"])(
+  it.each(["/auth/OIDC/callback", "/auth/test", "/auth/Test"])(
     "answer 404 to a GET at %s",
     async (path) => {
       const response = await createBrowser().send(path);
@@ -512,7 +474,6 @@ describe("the auth routes", () => {
     { method: "POST", path: "/auth/oidc/start" },
     { method: "GET", path: "/auth/oidc/callback" },
     { method: "POST", path: "/auth/sign-out" },
-    { method: "GET", path: "/auth/test" },
   ])(
     "throw at $method $path without the middleware",
     async ({ method, path }) => {
@@ -577,70 +538,6 @@ describe("the sign-out", () => {
 
     expect(response.status).toBe(403);
     expect(await browser.getSignedInUser()).not.toBeNull();
-  });
-});
-
-describe("the test login", () => {
-  beforeEach(async () => {
-    await setUp();
-    setEnv({ ACME_TEST_LOGIN: "enabled" });
-  });
-
-  afterEach(restore);
-
-  it("shows a name field, keeping the return address", async () => {
-    const response = await createBrowser().send('/auth/test?returnTo=/a"b');
-    const html = await response.text();
-
-    expect(response.status).toBe(200);
-    expect(html).toContain('<input name="name"');
-    expect(html).toContain('value="/a%22b"');
-  });
-
-  it("signs in as test:<name>", async () => {
-    const browser = createBrowser();
-    const form = { name: " Yugi ", returnTo: "/players" };
-    const response = await browser.post("/auth/test", form);
-    const logins = await getAuthDb().selectFrom("logins").selectAll().execute();
-
-    expect(response.headers.get("Location")).toBe("/players");
-    expect(await browser.getSignedInUser()).toMatchObject({ name: "Yugi" });
-    expect(logins).toMatchObject([{ provider: "test", subject: "Yugi" }]);
-  });
-
-  it("refuses a return address on another site", async () => {
-    const form = { name: "Yugi", returnTo: "/.//evil.test/" };
-    const response = await createBrowser().post("/auth/test", form);
-
-    expect(response.headers.get("Location")).toBe("/");
-  });
-
-  it.each(["", "  ", "a".repeat(65)])(
-    "refuses the name %.10j",
-    async (name) => {
-      const browser = createBrowser();
-      const response = await browser.post("/auth/test", { name });
-
-      expect(response.status).toBe(400);
-      expect(await browser.getSignedInUser()).toBeNull();
-    },
-  );
-
-  it.each(["/auth/TEST", "/auth/Test"])("is not at %s", async (path) => {
-    const response = await createBrowser().post(path, { name: "Yugi" });
-    expect(response.status).toBe(404);
-  });
-
-  it("is refused from another site", async () => {
-    const headers = { "Sec-Fetch-Site": "cross-site" };
-    const body = new URLSearchParams({ name: "Yugi" });
-    const response = await createBrowser().send("/auth/test", {
-      method: "POST",
-      headers,
-      body,
-    });
-
-    expect(response.status).toBe(403);
   });
 });
 

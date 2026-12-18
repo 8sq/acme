@@ -43,10 +43,16 @@ on:
         required: false
       BASIC_AUTH:
         required: false
-      # Sign-in providers, never given to previews: they get the test login.
+      # Sign-in providers, never given to previews: they sign in by password.
       AUTH_GOOGLE_CLIENT_ID:
         required: false
       AUTH_GOOGLE_CLIENT_SECRET:
+        required: false
+      # Previews generate theirs. Staging and production pass a backed-up one.
+      AUTH_PASSWORD_PEPPER:
+        required: false
+      # Set while rotating: it verifies old hashes until each user signs in again.
+      AUTH_PASSWORD_PEPPER_PREVIOUS:
         required: false
 
 permissions:
@@ -85,6 +91,8 @@ jobs:
           REQUIRED_SECRETS: ${{ inputs.required-secrets }}
           AUTH_GOOGLE_CLIENT_ID: ${{ secrets.AUTH_GOOGLE_CLIENT_ID }}
           AUTH_GOOGLE_CLIENT_SECRET: ${{ secrets.AUTH_GOOGLE_CLIENT_SECRET }}
+          AUTH_PASSWORD_PEPPER: ${{ secrets.AUTH_PASSWORD_PEPPER }}
+          AUTH_PASSWORD_PEPPER_PREVIOUS: ${{ secrets.AUTH_PASSWORD_PEPPER_PREVIOUS }}
         run: |
           case "$DEPLOY_ENV" in
             preview | staging | production) ;;
@@ -134,7 +142,7 @@ jobs:
           if [ "$should_deploy" = "true" ] && [ "$has_token" = "true" ] && [ "$DEPLOY_ENV" != "preview" ]; then
             for name in $REQUIRED_SECRETS; do
               case "$name" in
-                AUTH_GOOGLE_CLIENT_ID | AUTH_GOOGLE_CLIENT_SECRET) ;;
+                AUTH_GOOGLE_CLIENT_ID | AUTH_GOOGLE_CLIENT_SECRET | AUTH_PASSWORD_PEPPER) ;;
                 *) echo "::error::required-secrets names $name, which target-cloudflare does not pass on." && exit 1 ;;
               esac
               if [ -z "${!name}" ]; then
@@ -143,6 +151,22 @@ jobs:
               fi
             done
           fi
+
+          # A bad pepper would deploy a Worker with password sign-in off.
+          # The app's own rules. 9c42c55e is the id of the dev server's public pepper.
+          for name in AUTH_PASSWORD_PEPPER AUTH_PASSWORD_PEPPER_PREVIOUS; do
+            if ! NAME=$name node -e '
+              const { createHash } = require("node:crypto");
+              const value = process.env[process.env.NAME] ?? "";
+              const key = Buffer.from(value, "base64url");
+              const id = createHash("sha256").update("acme/pepper-id/v1\0").update(key).digest("hex").slice(0, 8);
+              const isValid = /^[\w-]+$/.test(value) && key.toString("base64url") === value && key.length >= 32 && id !== "9c42c55e";
+              process.exit(value === "" || isValid ? 0 : 1);
+            '; then
+              echo "::error::$name must be base64url of at least 32 random bytes, unpadded, and not the dev server's."
+              exit 1
+            fi
+          done
 
           if [ "$should_delete" = "true" ] && [ "$DEPLOY_ENV" != "preview" ]; then
             echo "::error::Only preview Workers are deleted from CI."
@@ -204,9 +228,12 @@ jobs:
           node build/migrate.js --local
 
       # Probed on every run, so forks (no token, no deploy) are probed too.
+      # A throwaway pepper, so the probe starts password sign-in as deploys do.
       - name: Start local worker
         working-directory: apps/${{ inputs.app }}
-        run: pnpm exec wrangler dev --ip 127.0.0.1 --port 8787 > "$RUNNER_TEMP/wrangler-dev.log" 2>&1 &
+        run: |
+          pepper=$(openssl rand 32 | basenc --base64url | tr -d =)
+          pnpm exec wrangler dev --ip 127.0.0.1 --port 8787 --var "AUTH_PASSWORD_PEPPER:$pepper" > "$RUNNER_TEMP/wrangler-dev.log" 2>&1 &
 
       - name: Probe locally
         id: local-probe
@@ -378,6 +405,8 @@ jobs:
           BASIC_AUTH: ${{ secrets.BASIC_AUTH }}
           AUTH_GOOGLE_CLIENT_ID: ${{ secrets.AUTH_GOOGLE_CLIENT_ID }}
           AUTH_GOOGLE_CLIENT_SECRET: ${{ secrets.AUTH_GOOGLE_CLIENT_SECRET }}
+          AUTH_PASSWORD_PEPPER: ${{ secrets.AUTH_PASSWORD_PEPPER }}
+          AUTH_PASSWORD_PEPPER_PREVIOUS: ${{ secrets.AUTH_PASSWORD_PEPPER_PREVIOUS }}
           DEPLOY_ENV: ${{ inputs.environment }}
           WORKER: ${{ needs.checks.outputs.scoped-slug }}
           WORKERS_SUBDOMAIN: ${{ inputs.workers-subdomain }}
@@ -389,9 +418,9 @@ jobs:
             exit 1
           fi
 
-          # The test login signs anyone in by name: only previews may turn it on.
-          if ! jq -e '(.vars // {}) | has("ACME_TEST_LOGIN") | not' "$CONFIG" > /dev/null; then
-            echo "::error::The built wrangler.json sets ACME_TEST_LOGIN in vars; refusing to deploy it."
+          # Vars show in the dashboard and deployment logs.
+          if ! jq -e '(.vars // {}) | has("AUTH_PASSWORD_PEPPER") or has("AUTH_PASSWORD_PEPPER_PREVIOUS") | not' "$CONFIG" > /dev/null; then
+            echo "::error::The built wrangler.json sets a password pepper in vars; refusing to deploy it."
             exit 1
           fi
 
@@ -406,8 +435,36 @@ jobs:
 
           # Deploys keep secrets missing from the file: removing one takes `wrangler secret delete`.
           if [ "$DEPLOY_ENV" = "preview" ]; then
-            add_secret ACME_TEST_LOGIN enabled
+            # Once per preview Worker: a second pepper would lock out its accounts.
+            # The API, not wrangler: wrangler rewords the error and drops its code.
+            listed="$RUNNER_TEMP/secret-list.json"
+            status=$(curl -s -o "$listed" -w '%{http_code}' \
+              -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+              "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$WORKER/secrets" || true)
+            if [ "$status" = 200 ] && jq -e '.success == true' "$listed" > /dev/null; then
+              has_pepper=$(jq -r 'any(.result[]; .name == "AUTH_PASSWORD_PEPPER")' "$listed")
+              has_test_login=$(jq -r 'any(.result[]; .name == "ACME_TEST_LOGIN")' "$listed")
+            # Only Cloudflare's "Worker not found" may lead to a new pepper.
+            elif [ "$status" = 404 ] && jq -e 'any(.errors[]?; .code == 10007)' "$listed" > /dev/null; then
+              has_pepper=false
+              has_test_login=false
+            else
+              echo "::error::Listing the secrets of $WORKER failed with HTTP $status."
+              cat "$listed" 2> /dev/null
+              exit 1
+            fi
+            if [ "$has_pepper" = "false" ]; then
+              pepper=$(openssl rand 32 | basenc --base64url | tr -d =)
+              echo "::add-mask::$pepper"
+              add_secret AUTH_PASSWORD_PEPPER "$pepper"
+            fi
           else
+            # Both in one deploy: set apart, the two could briefly be equal.
+            for name in AUTH_PASSWORD_PEPPER AUTH_PASSWORD_PEPPER_PREVIOUS; do
+              if [ -n "${!name}" ]; then
+                add_secret "$name" "${!name}"
+              fi
+            done
             for name in AUTH_GOOGLE_CLIENT_ID AUTH_GOOGLE_CLIENT_SECRET; do
               if [ -n "${!name}" ]; then
                 add_secret "$name" "${!name}"
@@ -416,6 +473,17 @@ jobs:
           fi
 
           pnpm exec wrangler deploy --config "$CONFIG" --name "$WORKER" --secrets-file <(printf '%s' "$secrets")
+
+          # Set by deploys before the test login's removal; the app ignores it.
+          if [ "${has_test_login:-false}" = "true" ]; then
+            deleted="$RUNNER_TEMP/secret-delete.json"
+            status=$(curl -s --retry 3 -o "$deleted" -w '%{http_code}' -X DELETE \
+              -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+              "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$WORKER/secrets/ACME_TEST_LOGIN" || true)
+            if [ "$status" != 200 ]; then
+              echo "::warning::Deleting ACME_TEST_LOGIN from $WORKER failed with HTTP $status."
+            fi
+          fi
           echo "url=https://$WORKER.$WORKERS_SUBDOMAIN.workers.dev" >> "$GITHUB_OUTPUT"
 
       - name: Probe Cloudflare

@@ -1,5 +1,6 @@
+import { type CompiledQuery, type Expression, type SqlBool, sql } from "kysely";
 import { batch } from "../db/index.server.ts";
-import { getAuthDb, type User } from "./users.server.ts";
+import { asText, getAuthDb, type User } from "./users.server.ts";
 
 const daySeconds = 24 * 60 * 60;
 const sessionSeconds = 30 * daySeconds;
@@ -145,6 +146,42 @@ const deleteExpiredSessions = async (now: Date) => {
   }
 };
 
+// `earlierQueries` run first in the batch, and may make `condition` false.
+export const startSessionIf = async (
+  request: Request,
+  userId: string,
+  condition: Expression<SqlBool>,
+  earlierQueries: readonly CompiledQuery[] = [],
+) => {
+  const db = getAuthDb();
+  const token = createToken();
+  const now = new Date();
+  const values = [
+    asText(await hashToken(token)),
+    asText(userId),
+    asText(now.toISOString()),
+    asText(getExpiry(now)),
+  ];
+  const insertSession = sql<{ id: string }>`
+    insert into sessions (id, user_id, created_at, expires_at)
+    select ${sql.join(values)} where ${condition} returning id`;
+  // Matches no row when the request carries no token.
+  const deletePrevious = db
+    .deleteFrom("sessions")
+    .where("id", "=", (await readSessionId(request)) ?? "")
+    .where(condition)
+    .compile();
+  const queries = [
+    ...earlierQueries,
+    insertSession.compile(db),
+    deletePrevious,
+  ];
+  const results = await batch(db, queries);
+  await deleteExpiredSessions(now);
+  const isStarted = (results.at(-2)?.rows.length ?? 0) > 0;
+  return isStarted ? serializeCookie("session", token, sessionSeconds) : null;
+};
+
 /**
  * Starts a session, ending the one the request carried.
  *
@@ -153,26 +190,10 @@ const deleteExpiredSessions = async (now: Date) => {
  * @returns The `Set-Cookie` value.
  */
 export const signIn = async (request: Request, userId: string) => {
-  const db = getAuthDb();
-  const token = createToken();
-  const now = new Date();
-  const insertSession = db
-    .insertInto("sessions")
-    .values({
-      id: await hashToken(token),
-      user_id: userId,
-      created_at: now.toISOString(),
-      expires_at: getExpiry(now),
-    })
-    .compile();
-  // Matches no row when the request carries no token.
-  const deletePrevious = db
-    .deleteFrom("sessions")
-    .where("id", "=", (await readSessionId(request)) ?? "")
-    .compile();
-  await batch(db, [insertSession, deletePrevious]);
-  await deleteExpiredSessions(now);
-  return serializeCookie("session", token, sessionSeconds);
+  const cookie = await startSessionIf(request, userId, sql<boolean>`1 = 1`);
+  if (cookie === null) throw new Error("the session was not started");
+
+  return cookie;
 };
 
 /**
