@@ -39,7 +39,7 @@ EXPOSE 3000
 # openssl rand 32 | basenc --base64url | tr -d =, kept apart from database
 # backups. Losing the pepper locks out every password user.
 # Anyone may sign up; AUTH_PASSWORD_SIGN_UP=off closes it.
-# Each password hash takes 128 MiB, and 2 run at once.
+# Each password hash takes 16 MiB, and 2 run at once.
 # AUTH_PASSWORD_BREACH_CHECK=off stops sending new passwords' SHA-1 prefix to
 # Have I Been Pwned. Rotate: old pepper to AUTH_PASSWORD_PEPPER_PREVIOUS, then
 # a new one. Users move on sign-in; dropping the old one locks out the rest,

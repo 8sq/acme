@@ -58,7 +58,12 @@ const setUp = async () => {
   runtime.env = {};
   breachedPasswords = [];
   // Cheap hashes: the cost is tested on its own.
-  Object.assign(passwordCost, { log2N: 10, maxLog2N: 12 });
+  Object.assign(passwordCost, {
+    log2N: 10,
+    parallelization: 1,
+    maxLog2N: 12,
+    maxWork: 2 ** 12,
+  });
   vi.stubGlobal("fetch", vi.fn(answerFetch));
   vi.spyOn(console, "error").mockReturnValue();
 };
@@ -305,11 +310,38 @@ describe("the password sign-in", () => {
 
   it("refuses a hash too costly to check, like a wrong password", async () => {
     await createAda();
-    Object.assign(passwordCost, { log2N: 9, maxLog2N: 9 });
+    Object.assign(passwordCost, { log2N: 9, maxLog2N: 9, maxWork: 2 ** 9 });
     const browser = createBrowser();
 
     expect((await signInAs(browser, "ada")).status).toBe(400);
     expect(await browser.getSignedInUser()).toBeNull();
+  });
+
+  it("rehashes to more CPU at the same memory", async () => {
+    await createAda();
+    Object.assign(passwordCost, { parallelization: 3 });
+    const response = await signInAs(createBrowser(), "ada");
+
+    expect(response.status).toBe(303);
+    expect(await getStoredHash()).toMatch(/^scrypt\$n=10,r=8,p=3,/u);
+  });
+
+  it("keeps a hash with more memory at the same CPU", async () => {
+    await createAda();
+    const before = await getStoredHash();
+    Object.assign(passwordCost, { log2N: 9, parallelization: 2 });
+
+    expect((await signInAs(createBrowser(), "ada")).status).toBe(303);
+    expect(await getStoredHash()).toBe(before);
+  });
+
+  it("rehashes one with less memory at the same CPU", async () => {
+    Object.assign(passwordCost, { log2N: 9, parallelization: 2 });
+    await createAda();
+    Object.assign(passwordCost, { log2N: 10, parallelization: 1 });
+
+    expect((await signInAs(createBrowser(), "ada")).status).toBe(303);
+    expect(await getStoredHash()).toMatch(/^scrypt\$n=10,r=8,p=1,/u);
   });
 
   it("rehashes to a stronger cost", async () => {

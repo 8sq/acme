@@ -1,12 +1,17 @@
 import { scrypt as runScrypt } from "node:crypto";
 
 /**
- * scrypt's log2(N) for new hashes, and the highest one verified.
+ * scrypt's cost for new hashes, and the most a stored one may cost to verify.
  */
-// 2^17 takes 128 MiB a hash.
-export const passwordCost = { log2N: 17, maxLog2N: 17 };
+// OWASP's 2^14 with p = 5: 16 MiB a hash, not 2^17's 128.
+export const passwordCost = {
+  log2N: 14,
+  parallelization: 5,
+  maxLog2N: 14,
+  maxWork: 5 * 2 ** 14,
+};
 
-// Two hashes take 256 MiB. More at once would only slow each one down.
+// The hashes run on libuv's 4 threads: 2 leave room for file and DNS work.
 const maxRunning = 2;
 const maxWaiting = 8;
 let running = 0;
@@ -37,10 +42,14 @@ const release = () => {
   }
 };
 
-const deriveKey = (input: Uint8Array, salt: Uint8Array, log2N: number) => {
+const deriveKey = (
+  input: Uint8Array,
+  salt: Uint8Array,
+  log2N: number,
+  parallelization: number,
+) => {
   const cost = 2 ** log2N;
   const blockSize = 8;
-  const parallelization = 1;
   // OpenSSL's exact need: the default limit of 32 MiB is too little.
   const maxmem = 128 * blockSize * (cost + 2 + parallelization);
   const options = { cost, blockSize, parallelization, maxmem };
@@ -56,18 +65,19 @@ const deriveKey = (input: Uint8Array, salt: Uint8Array, log2N: number) => {
 };
 
 /**
- * scrypt with r = 8 and p = 1, 32 bytes out.
+ * scrypt with r = 8, 32 bytes out.
  * Null when 10 hashes are already running or waiting.
  */
 export const scrypt = async (
   input: Uint8Array,
   salt: Uint8Array,
   log2N: number,
+  parallelization: number,
 ) => {
   if (!(await acquire())) return null;
 
   try {
-    return await deriveKey(input, salt, log2N);
+    return await deriveKey(input, salt, log2N, parallelization);
   } finally {
     release();
   }

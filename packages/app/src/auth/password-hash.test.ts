@@ -48,7 +48,7 @@ describe("scrypt", () => {
     const encoder = new TextEncoder();
     const input = encoder.encode("pleaseletmein");
     const salt = encoder.encode("SodiumChloride");
-    const key = await scrypt(input, salt, 14);
+    const key = await scrypt(input, salt, 14, 1);
 
     expect(Buffer.from(key ?? []).toString("hex")).toBe(
       "7023bdcb3afd7348461c06cd81fd38ebfda8fbba904f8e3ea9b543f6545da1f2",
@@ -70,7 +70,8 @@ describe("a password hash", () => {
   it("names its cost and pepper, with a fresh salt each time", async () => {
     const first = await hash("correct horse");
     const second = await hash("correct horse");
-    const params = `n=${passwordCost.log2N},r=8,p=1,k=${pepper.id}`;
+    const { log2N, parallelization } = passwordCost;
+    const params = `n=${log2N},r=8,p=${parallelization},k=${pepper.id}`;
 
     expect(first).toMatch(
       new RegExp(String.raw`^scrypt\$${params}\$[\w-]{22}\$[\w-]{43}$`, "u"),
@@ -129,7 +130,8 @@ describe("a password hash", () => {
     const hmac = createHmac("sha256", pepper.key).update("acme/password/v1\0");
     const prepared = new Uint8Array(hmac.update("correct horse").digest());
     const saltBytes = new Uint8Array(Buffer.from(salt, "base64url"));
-    const weak = await scrypt(prepared, saltBytes, log2N);
+    const { parallelization } = passwordCost;
+    const weak = await scrypt(prepared, saltBytes, log2N, parallelization);
     const stored = forgeHash(input, log2N).replace(
       /[\w-]{43}$/u,
       Buffer.from(weak ?? []).toString("base64url"),
@@ -146,7 +148,8 @@ describe("a password hash", () => {
     "garbage",
     "bcrypt$n=17,r=8,p=1,k=00000000$AAAAAAAAAAAAAAAAAAAAAA$x",
     "scrypt$n=11,r=16,p=1,k=00000000$AAAAAAAAAAAAAAAAAAAAAA$x",
-    "scrypt$n=11,r=8,p=2,k=00000000$AAAAAAAAAAAAAAAAAAAAAA$x",
+    "scrypt$n=11,r=8,p=0,k=00000000$AAAAAAAAAAAAAAAAAAAAAA$x",
+    "scrypt$n=11,r=8,p=02,k=00000000$AAAAAAAAAAAAAAAAAAAAAA$x",
     "scrypt$n=011,r=8,p=1,k=00000000$AAAAAAAAAAAAAAAAAAAAAA$x",
     "scrypt$n=11,r=8,p=1,k=0000000G$AAAAAAAAAAAAAAAAAAAAAA$x",
     "scrypt$n=11,k=00000000,r=8,p=1$AAAAAAAAAAAAAAAAAAAAAA$x",
@@ -173,6 +176,18 @@ describe("a password hash", () => {
     expect(await verifyPassword("x", stored, config)).toEqual({
       result: "refused",
     });
+  });
+
+  it("refuses one costing more CPU than this server allows", async () => {
+    const stored = (await hash("x")).replace(/p=\d+/u, "p=99");
+    const work = 99 * 2 ** passwordCost.log2N;
+
+    expect(await verifyPassword("x", stored, config)).toEqual({
+      result: "refused",
+    });
+    expect(logError).toHaveBeenCalledWith(
+      `a stored password hash is too costly to check: N times p ${work} is over ${passwordCost.maxWork}`,
+    );
   });
 
   it("refuses one above this server's cost, hashing only the dummy", async () => {
