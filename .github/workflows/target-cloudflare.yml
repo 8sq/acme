@@ -43,7 +43,7 @@ on:
         required: false
       BASIC_AUTH:
         required: false
-      # Sign-in providers, never given to previews: they get the test login.
+      # Sign-in providers, never given to previews: they sign in by password.
       AUTH_GOOGLE_CLIENT_ID:
         required: false
       AUTH_GOOGLE_CLIENT_SECRET:
@@ -418,12 +418,6 @@ jobs:
             exit 1
           fi
 
-          # The test login signs anyone in by name: only previews may turn it on.
-          if ! jq -e '(.vars // {}) | has("ACME_TEST_LOGIN") | not' "$CONFIG" > /dev/null; then
-            echo "::error::The built wrangler.json sets ACME_TEST_LOGIN in vars; refusing to deploy it."
-            exit 1
-          fi
-
           # Vars show in the dashboard and deployment logs.
           if ! jq -e '(.vars // {}) | has("AUTH_PASSWORD_PEPPER") or has("AUTH_PASSWORD_PEPPER_PREVIOUS") | not' "$CONFIG" > /dev/null; then
             echo "::error::The built wrangler.json sets a password pepper in vars; refusing to deploy it."
@@ -441,7 +435,6 @@ jobs:
 
           # Deploys keep secrets missing from the file: removing one takes `wrangler secret delete`.
           if [ "$DEPLOY_ENV" = "preview" ]; then
-            add_secret ACME_TEST_LOGIN enabled
             # Once per preview Worker: a second pepper would lock out its accounts.
             # The API, not wrangler: wrangler rewords the error and drops its code.
             listed="$RUNNER_TEMP/secret-list.json"
@@ -450,9 +443,11 @@ jobs:
               "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$WORKER/secrets" || true)
             if [ "$status" = 200 ] && jq -e '.success == true' "$listed" > /dev/null; then
               has_pepper=$(jq -r 'any(.result[]; .name == "AUTH_PASSWORD_PEPPER")' "$listed")
+              has_test_login=$(jq -r 'any(.result[]; .name == "ACME_TEST_LOGIN")' "$listed")
             # Only Cloudflare's "Worker not found" may lead to a new pepper.
             elif [ "$status" = 404 ] && jq -e 'any(.errors[]?; .code == 10007)' "$listed" > /dev/null; then
               has_pepper=false
+              has_test_login=false
             else
               echo "::error::Listing the secrets of $WORKER failed with HTTP $status."
               cat "$listed" 2> /dev/null
@@ -478,6 +473,17 @@ jobs:
           fi
 
           pnpm exec wrangler deploy --config "$CONFIG" --name "$WORKER" --secrets-file <(printf '%s' "$secrets")
+
+          # Set by deploys before the test login's removal; the app ignores it.
+          if [ "${has_test_login:-false}" = "true" ]; then
+            deleted="$RUNNER_TEMP/secret-delete.json"
+            status=$(curl -s --retry 3 -o "$deleted" -w '%{http_code}' -X DELETE \
+              -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+              "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$WORKER/secrets/ACME_TEST_LOGIN" || true)
+            if [ "$status" != 200 ]; then
+              echo "::warning::Deleting ACME_TEST_LOGIN from $WORKER failed with HTTP $status."
+            fi
+          fi
           echo "url=https://$WORKER.$WORKERS_SUBDOMAIN.workers.dev" >> "$GITHUB_OUTPUT"
 
       - name: Probe Cloudflare

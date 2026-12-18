@@ -1,9 +1,5 @@
 export { authMiddleware, getUser } from "./middleware.server.ts";
-export {
-  getAuthProviders,
-  getPasswordLogin,
-  hasTestLogin,
-} from "./providers.server.ts";
+export { getAuthProviders, getPasswordLogin } from "./providers.server.ts";
 export { signIn, signOut } from "./sessions.server.ts";
 export {
   findOrCreateUser,

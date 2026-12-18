@@ -1,11 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runtime } from "#runtime";
 import { runHealthChecks } from "../server/health.ts";
-import {
-  getAuthConfig,
-  getAuthProviders,
-  hasTestLogin,
-} from "./providers.server.ts";
+import { getAuthConfig, getAuthProviders } from "./providers.server.ts";
 
 const isNode = runtime.name === "node";
 const { env: runtimeEnv } = runtime;
@@ -42,7 +38,6 @@ describe("the providers", () => {
     setEnv({});
 
     expect(getAuthProviders()).toEqual([]);
-    expect(hasTestLogin()).toBe(false);
     expect(await getAuthHealth()).toBe("pass");
   });
 
@@ -130,14 +125,6 @@ const invalidConfigs = [
     problem:
       "AUTH_GOOGLE_ISSUER must be an https URL with no query, hash or /.well-known/",
   })),
-  {
-    env: { ACME_TEST_LOGIN: "true" },
-    problem: 'ACME_TEST_LOGIN must be "enabled" or unset',
-  },
-  {
-    env: { ...google, ACME_TEST_LOGIN: "enabled" },
-    problem: "ACME_TEST_LOGIN cannot be on beside AUTH_* providers",
-  },
 ];
 
 describe("an invalid config", () => {
@@ -170,7 +157,6 @@ describe("an invalid config", () => {
 
       expect(providers.map(({ name }) => name)).not.toContain("test");
       expect(providers).toContainEqual({ name: "ok", label: "ok" });
-      expect(hasTestLogin()).toBe(false);
       expect(logError).toHaveBeenCalledOnce();
       expect(logError).toHaveBeenCalledWith(expect.stringContaining(problem));
       expect(await getAuthHealth()).toBe("fail");
@@ -210,34 +196,15 @@ describe("an invalid config", () => {
   );
 });
 
-describe("the test login", () => {
-  beforeEach(() => {
-    vi.spyOn(console, "error").mockReturnValue();
-  });
-
+describe("a leftover ACME_TEST_LOGIN", () => {
   afterEach(restore);
 
-  it("is on in the dev server", () => {
-    setEnv({ ACME_TEST_LOGIN: "enabled" });
-    expect(hasTestLogin()).toBe(true);
-  });
-
-  it.runIf(isNode)("stops a Node build", () => {
+  // Preview Workers from before its removal may still hold the secret.
+  it("is ignored, with no problem", async () => {
     vi.stubGlobal("__ACME_DEV_SERVER__", false);
     setEnv({ ACME_TEST_LOGIN: "enabled", BASIC_AUTH: "a:b" });
 
-    expect(getAuthConfig).toThrow("works on Node in the dev server only");
-  });
-
-  it.runIf(!isNode).each([
-    { env: { ACME_TEST_LOGIN: "enabled", BASIC_AUTH: "a:b" }, isOn: true },
-    { env: { ACME_TEST_LOGIN: "enabled", BASIC_AUTH: "" }, isOn: false },
-    { env: { ACME_TEST_LOGIN: "enabled" }, isOn: false },
-  ])("is on in a Worker with $env: $isOn", async ({ env, isOn }) => {
-    vi.stubGlobal("__ACME_DEV_SERVER__", false);
-    setEnv(env);
-
-    expect(hasTestLogin()).toBe(isOn);
-    expect(await getAuthHealth()).toBe(isOn ? "pass" : "fail");
+    expect(getAuthConfig().problems).toEqual([]);
+    expect(await getAuthHealth()).toBe("pass");
   });
 });

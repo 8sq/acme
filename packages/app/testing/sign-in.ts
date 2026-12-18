@@ -11,7 +11,6 @@ import * as signInRoute from "../src/auth/routes/sign-in.ts";
 import * as signOutRoute from "../src/auth/routes/sign-out.ts";
 import * as signUpRoute from "../src/auth/routes/sign-up.ts";
 import * as startRoute from "../src/auth/routes/start.ts";
-import * as testLoginRoute from "../src/auth/routes/test-login.ts";
 
 interface IdTokenChanges {
   claims?: Record<string, unknown>;
@@ -94,7 +93,9 @@ export const createAuthApp = (hasMiddleware = true) => {
   const build = {
     entry: {
       module: {
-        default: () => new Response("page"),
+        default: (_request: Request, status: number) => {
+          return new Response("page", { status });
+        },
         handleError: () => undefined,
       },
     },
@@ -118,7 +119,6 @@ export const createAuthApp = (hasMiddleware = true) => {
       signIn: createRoute("signIn", "auth/sign-in", signInRoute),
       signUp: createRoute("signUp", "auth/sign-up", signUpRoute),
       password: createRoute("password", "auth/password", passwordRoute),
-      testLogin: createRoute("testLogin", "auth/:name", testLoginRoute),
     },
     assets: { routes: {}, entry: { imports: [], module: "" }, version: "1" },
     basename: "/",

@@ -42,11 +42,6 @@ const acmeRoutes: RouteConfigEntry[] = [
     path: "auth/password",
     file: getRouteFile("../auth/routes/password.ts"),
   },
-  {
-    id: "acme/auth/test",
-    path: "auth/:name",
-    file: getRouteFile("../auth/routes/test-login.ts"),
-  },
 ];
 
 export const defineRoutes = (

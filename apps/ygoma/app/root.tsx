@@ -1,8 +1,8 @@
 import {
   authMiddleware,
   getAuthProviders,
+  getPasswordLogin,
   getUser,
-  hasTestLogin,
 } from "@acme/app/auth";
 import type { ReactNode } from "react";
 import {
@@ -22,7 +22,7 @@ export const loader = async ({ context }: LoaderFunctionArgs) => {
   return {
     user: await getUser(context),
     providers: getAuthProviders(),
-    hasTestLogin: hasTestLogin(),
+    passwordLogin: getPasswordLogin(),
   };
 };
 
@@ -46,11 +46,7 @@ export function Layout({ children }: { children: ReactNode }) {
 
 // Plain forms: the browser follows the redirect to the provider itself.
 function Header() {
-  const {
-    user,
-    providers,
-    hasTestLogin: isTestLoginOn,
-  } = useLoaderData<typeof loader>();
+  const { user, providers, passwordLogin } = useLoaderData<typeof loader>();
   const { pathname, search } = useLocation();
   const returnTo = `${pathname}${search}`;
 
@@ -65,7 +61,7 @@ function Header() {
     );
   }
 
-  const testLoginUrl = `/auth/test?returnTo=${encodeURIComponent(returnTo)}`;
+  const query = `?returnTo=${encodeURIComponent(returnTo)}`;
   return (
     <header>
       {providers.map(({ name, label }) => (
@@ -74,7 +70,10 @@ function Header() {
           <button type="submit">Sign in with {label}</button>
         </form>
       ))}
-      {isTestLoginOn && <a href={testLoginUrl}>Test login</a>}
+      {passwordLogin && <a href={`/auth/sign-in${query}`}>Sign in</a>}
+      {passwordLogin?.canSignUp && (
+        <a href={`/auth/sign-up${query}`}>Create an account</a>
+      )}
     </header>
   );
 }

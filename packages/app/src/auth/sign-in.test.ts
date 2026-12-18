@@ -462,7 +462,7 @@ describe("the auth routes", () => {
     expect(response.status).toBe(404);
   });
 
-  it.each(["/auth/OIDC/callback", "/auth/test"])(
+  it.each(["/auth/OIDC/callback", "/auth/test", "/auth/Test"])(
     "answer 404 to a GET at %s",
     async (path) => {
       const response = await createBrowser().send(path);
@@ -474,7 +474,6 @@ describe("the auth routes", () => {
     { method: "POST", path: "/auth/oidc/start" },
     { method: "GET", path: "/auth/oidc/callback" },
     { method: "POST", path: "/auth/sign-out" },
-    { method: "GET", path: "/auth/test" },
   ])(
     "throw at $method $path without the middleware",
     async ({ method, path }) => {
@@ -539,70 +538,6 @@ describe("the sign-out", () => {
 
     expect(response.status).toBe(403);
     expect(await browser.getSignedInUser()).not.toBeNull();
-  });
-});
-
-describe("the test login", () => {
-  beforeEach(async () => {
-    await setUp();
-    setEnv({ ACME_TEST_LOGIN: "enabled" });
-  });
-
-  afterEach(restore);
-
-  it("shows a name field, keeping the return address", async () => {
-    const response = await createBrowser().send('/auth/test?returnTo=/a"b');
-    const html = await response.text();
-
-    expect(response.status).toBe(200);
-    expect(html).toContain('<input name="name"');
-    expect(html).toContain('value="/a%22b"');
-  });
-
-  it("signs in as test:<name>", async () => {
-    const browser = createBrowser();
-    const form = { name: " Yugi ", returnTo: "/players" };
-    const response = await browser.post("/auth/test", form);
-    const logins = await getAuthDb().selectFrom("logins").selectAll().execute();
-
-    expect(response.headers.get("Location")).toBe("/players");
-    expect(await browser.getSignedInUser()).toMatchObject({ name: "Yugi" });
-    expect(logins).toMatchObject([{ provider: "test", subject: "Yugi" }]);
-  });
-
-  it("refuses a return address on another site", async () => {
-    const form = { name: "Yugi", returnTo: "/.//evil.test/" };
-    const response = await createBrowser().post("/auth/test", form);
-
-    expect(response.headers.get("Location")).toBe("/");
-  });
-
-  it.each(["", "  ", "a".repeat(65)])(
-    "refuses the name %.10j",
-    async (name) => {
-      const browser = createBrowser();
-      const response = await browser.post("/auth/test", { name });
-
-      expect(response.status).toBe(400);
-      expect(await browser.getSignedInUser()).toBeNull();
-    },
-  );
-
-  it.each(["/auth/TEST", "/auth/Test"])("is not at %s", async (path) => {
-    const response = await createBrowser().post(path, { name: "Yugi" });
-    expect(response.status).toBe(404);
-  });
-
-  it("is refused from another site", async () => {
-    const headers = { "Sec-Fetch-Site": "cross-site" };
-    const body = new URLSearchParams({ name: "Yugi" });
-    const response = await createBrowser().send("/auth/test", {
-      method: "POST",
-      headers,
-      body,
-    });
-
-    expect(response.status).toBe(403);
   });
 });
 

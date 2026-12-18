@@ -9,7 +9,6 @@ import {
 
 interface AuthConfig {
   providers: Map<string, AuthProvider>;
-  hasTestLogin: boolean;
   password: PasswordConfig | null;
   problems: string[];
 }
@@ -90,31 +89,6 @@ const readProvider = (
   return createOidcProvider({ name, label, issuer, clientId, clientSecret });
 };
 
-const readTestLogin = (
-  env: Record<string, unknown>,
-  hasProviders: boolean,
-  problems: string[],
-) => {
-  const value = readVariable(env, "ACME_TEST_LOGIN");
-  if (value === undefined) return false;
-
-  if (value !== "enabled") {
-    problems.push('ACME_TEST_LOGIN must be "enabled" or unset');
-  } else if (hasProviders) {
-    problems.push("ACME_TEST_LOGIN cannot be on beside AUTH_* providers");
-  } else if (__ACME_DEV_SERVER__) {
-    return true;
-  } else if (runtime.name === "node") {
-    problems.push("ACME_TEST_LOGIN works on Node in the dev server only");
-  } else if (readVariable(env, "BASIC_AUTH") === undefined) {
-    // Production Workers have no BASIC_AUTH: previews and staging do.
-    problems.push("ACME_TEST_LOGIN needs BASIC_AUTH");
-  } else {
-    return true;
-  }
-  return false;
-};
-
 const parseAuthConfig = (env: Record<string, unknown>): AuthConfig => {
   const problems: string[] = [];
   const names = readProviderNames(env, problems);
@@ -129,9 +103,8 @@ const parseAuthConfig = (env: Record<string, unknown>): AuthConfig => {
     problems.push("PUBLIC_ORIGIN is needed beside AUTH_* providers");
   }
 
-  const hasTestLogin = readTestLogin(env, names.size > 0, problems);
   const password = readPasswordConfig(env, problems);
-  const config = { providers, hasTestLogin, password, problems };
+  const config = { providers, password, problems };
   if (problems.length === 0) return config;
 
   const message = `invalid auth config:\n${problems.join("\n")}`;
@@ -169,13 +142,6 @@ addHealthCheck("auth", () => {
 export const getAuthProviders = () => {
   const providers = [...getAuthConfig().providers.values()];
   return providers.map(({ name, label }) => ({ name, label }));
-};
-
-/**
- * Whether `/auth/test` signs anyone in by name, as on previews.
- */
-export const hasTestLogin = () => {
-  return getAuthConfig().hasTestLogin;
 };
 
 /**
