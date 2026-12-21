@@ -41,6 +41,13 @@ export const checkAuthMiddleware = (
   getLookup(context, route);
 };
 
+export const getRequest = (
+  context: Readonly<RouterContextProvider>,
+  caller: string,
+) => {
+  return getLookup(context, caller).request;
+};
+
 /**
  * The signed-in user, or null. Queries once per request, on the first call.
  *

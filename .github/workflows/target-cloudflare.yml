@@ -283,6 +283,17 @@ jobs:
           name: ${{ inputs.app }}-${{ inputs.environment }}-build
           path: ${{ runner.temp }}/build
 
+      # Rate limit ids and keys hold the Worker name: a wrong one mixes counts.
+      - name: Check the Worker name
+        env:
+          WORKER: ${{ needs.checks.outputs.scoped-slug }}
+          CONFIG: ${{ runner.temp }}/build/server/wrangler.json
+        run: |
+          if ! jq -e --arg worker "$WORKER" '.vars.ACME_WORKER_NAME == $worker' "$CONFIG" > /dev/null; then
+            echo "::error::The build is not for the Worker $WORKER; refusing to deploy it."
+            exit 1
+          fi
+
       # `wrangler deploy` would also create them, but after the migration.
       - name: Create databases
         id: databases

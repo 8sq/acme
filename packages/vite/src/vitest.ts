@@ -92,6 +92,18 @@ const createTestMigrationsPlugin = (databases: readonly string[]): Plugin => {
   };
 };
 
+// Fakes that count without windows: a test never races the clock.
+const createTestRateLimitsPlugin = (): Plugin => ({
+  name: "acme:vitest-rate-limits",
+  config: (config: ViteUserConfig) => {
+    const root = path.resolve(config.root ?? "");
+    const require = createRequire(path.join(root, "package.json"));
+    const fakesPath = require.resolve("@acme/app/testing/rate-limits");
+    const appSetupFiles = [config.test?.setupFiles ?? []].flat();
+    config.test = { ...config.test, setupFiles: [fakesPath, ...appSetupFiles] };
+  },
+});
+
 export const createVitestPlugins = async (
   databases: readonly string[],
 ): Promise<Plugin[]> => {
@@ -118,7 +130,13 @@ export const createVitestPlugins = async (
     },
   };
   const migrationsPlugin = createTestMigrationsPlugin(databases);
-  return [configPathPlugin, migrationsPlugin, testPlugin].map((plugin) => ({
+  const plugins = [
+    configPathPlugin,
+    createTestRateLimitsPlugin(),
+    migrationsPlugin,
+    testPlugin,
+  ];
+  return plugins.map((plugin) => ({
     ...plugin,
     apply: isVitestConfig,
   }));

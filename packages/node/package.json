@@ -6,9 +6,11 @@
   "exports": {
     ".": "./src/index.ts",
     "./db": "./src/db/index.ts",
-    "./password": "./src/password.ts"
+    "./password": "./src/password.ts",
+    "./rate-limit": "./src/rate-limit.ts"
   },
   "dependencies": {
+    "@acme/shared": "workspace:*",
     "kysely": "catalog:"
   },
   "devDependencies": {
