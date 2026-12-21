@@ -1,5 +1,9 @@
-import type { Tier } from "@acme/shared/rate-limits";
-import type { RouterContextProvider } from "react-router";
+import {
+  checkSkippedRoutes,
+  normalizeRoutePattern,
+  type Tier,
+} from "@acme/shared/rate-limits";
+import type { RouterContextProvider, ServerBuild } from "react-router";
 import {
   checkRateLimits,
   getClientAddress,
@@ -7,7 +11,7 @@ import {
   hitRateLimit,
 } from "#runtime/rate-limit";
 import { escapeHtml, renderPage } from "../auth/flow.server.ts";
-import { getRequest, getUser } from "../auth/middleware.server.ts";
+import { getRequest, getUser } from "../auth/lookup.server.ts";
 import { addHealthCheck } from "../server/health.ts";
 import { peerContext } from "./peer.server.ts";
 
@@ -90,6 +94,16 @@ const renderForbidden = (tier: Tier) => {
   return renderPage("Not allowed", body, 403);
 };
 
+// False when the session lookup failed: never count a guessed tier.
+const findUser = async (context: Context, name: string) => {
+  try {
+    return await getUser(context);
+  } catch (error) {
+    console.error(`rate limit "${name}" could not look the user up`, error);
+    return false;
+  }
+};
+
 // Null to go on, else the response to send.
 // A `key` is counted instead of the address or user id.
 export const checkLimit = async (
@@ -99,7 +113,9 @@ export const checkLimit = async (
 ): Promise<Response | null> => {
   const request = getRequest(context, "a rate limit");
   const { tiers } = getBudget(name);
-  const user = tiers.all ? null : await getUser(context);
+  const user = tiers.all ? null : await findUser(context, name);
+  if (user === false) return renderUnavailable();
+
   const tier: Tier = tiers.all ? "all" : user ? "user" : "anonymous";
   const rule = tiers[tier];
   if (!rule) return renderForbidden(tier);
@@ -120,6 +136,23 @@ export const checkLimit = async (
     console.error(`rate limit "${name}" failed`, error);
     return renderUnavailable();
   }
+};
+
+const skippedPatterns = new Set(
+  (getBudget("default").skip ?? []).map((pattern) => {
+    return normalizeRoutePattern(pattern);
+  }),
+);
+
+export const checkAppRoutes = ({ routes }: ServerBuild) => {
+  checkSkippedRoutes(budgets, routes);
+};
+
+// `pattern` is the matched route's, so no spelling of a path can forge it.
+export const checkDefaultLimit = async (context: Context, pattern: string) => {
+  return skippedPatterns.has(normalizeRoutePattern(pattern))
+    ? null
+    : checkLimit(context, "default");
 };
 
 const allBindings = Object.values(budgets).flatMap(({ tiers }) => {

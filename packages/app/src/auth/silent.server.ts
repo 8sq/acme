@@ -200,6 +200,7 @@ export const handleSilentCallback = async (
   request: Request,
   provider: AuthProvider,
   url: URL,
+  isRefused: boolean,
 ) => {
   const state = url.searchParams.get("state") ?? "";
   if (!state.startsWith(silentPrefix)) return null;
@@ -216,8 +217,11 @@ export const handleSilentCallback = async (
   const returnTo = readReturnTo(checks.returnTo, origin);
   const clearState = clearCookie(cookieName);
   const giveUp = () => redirectTo(returnTo, [clearState, clearLastLogin()]);
-  // Too slow, as after a suspend: the provider never said no.
-  if (Date.now() >= checks.expiresAt) return redirectTo(returnTo, [clearState]);
+  // Too slow, as after a suspend, or over the rate limit: the provider never
+  // said no, so auth_last stays.
+  if (isRefused || Date.now() >= checks.expiresAt) {
+    return redirectTo(returnTo, [clearState]);
+  }
 
   const providerError = url.searchParams.get("error");
   if (providerError !== null) {

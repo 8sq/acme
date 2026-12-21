@@ -1,6 +1,6 @@
 import type { RouterContextProvider } from "react-router";
 import { escapeHtml, readForm, renderPage } from "./flow.server.ts";
-import { checkAuthMiddleware } from "./middleware.server.ts";
+import { checkAuthMiddleware } from "./lookup.server.ts";
 import type { PasswordConfig } from "./password-config.server.ts";
 import { getAuthConfig } from "./providers.server.ts";
 

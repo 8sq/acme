@@ -1,3 +1,4 @@
+import { checkSkippedRoutes } from "@acme/shared/rate-limits";
 import { createRequestHandler, type ServerBuild } from "react-router";
 import { type StagingAuthEnv, withStagingAuth } from "./with-staging-auth.ts";
 
@@ -5,8 +6,12 @@ interface Env extends StagingAuthEnv {
   ASSETS: Fetcher;
 }
 
-const getBuild = () => {
-  return import("virtual:react-router/server-build") as Promise<ServerBuild>;
+// Every request fails while the rate limits skip a route the build lacks.
+const getBuild = async () => {
+  const build =
+    (await import("virtual:react-router/server-build")) as ServerBuild;
+  checkSkippedRoutes(__ACME_RATE_LIMITS__, build.routes);
+  return build;
 };
 const handleRequest = createRequestHandler(getBuild, import.meta.env.MODE);
 

@@ -13,7 +13,8 @@ import {
   renderTooLarge,
   serializeLoginState,
 } from "../flow.server.ts";
-import { checkAuthMiddleware } from "../middleware.server.ts";
+import { checkLimit } from "../../rate-limit/limiter.server.ts";
+import { checkAuthMiddleware } from "../lookup.server.ts";
 import { getAuthConfig } from "../providers.server.ts";
 
 export const action = async ({
@@ -24,6 +25,9 @@ export const action = async ({
   checkAuthMiddleware(context, "/auth/<provider>/start");
   const provider = getAuthConfig().providers.get(params.provider ?? "");
   if (!provider) return renderNotFound();
+
+  const refusal = await checkLimit(context, "auth-oidc-start");
+  if (refusal) return refusal;
 
   const origin = getOrigin(request);
   const form = await readForm(request);

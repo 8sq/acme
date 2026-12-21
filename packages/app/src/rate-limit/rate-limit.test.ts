@@ -35,12 +35,21 @@ interface App {
   middleware?: MiddlewareFunction<Response>[];
   action?: Action;
   hasAuthMiddleware?: boolean;
+  path?: string;
+  isPage?: boolean;
+}
+
+interface Sending {
+  url?: string;
+  method?: string;
 }
 
 const createApp = ({
   middleware = [],
   action = () => "ok",
   hasAuthMiddleware = true,
+  path = "resource",
+  isPage = false,
 }: App) => {
   const build = {
     entry: {
@@ -60,9 +69,11 @@ const createApp = ({
       },
       resource: {
         id: "resource",
-        path: "resource",
+        path,
         parentId: "root",
-        module: { action, middleware },
+        module: isPage
+          ? { action, middleware, default: () => null }
+          : { action, middleware },
       },
     },
     assets: { routes: {}, entry: { imports: [], module: "" }, version: "1" },
@@ -73,7 +84,11 @@ const createApp = ({
     routeDiscovery: { mode: "initial", manifestPath: "/__manifest" },
   };
   const handle = createRequestHandler(build as unknown as ServerBuild, "test");
-  return (address: string | null, cookie = "") => {
+  return (
+    address: string | null,
+    cookie = "",
+    { url = "/resource", method = "POST" }: Sending = {},
+  ) => {
     const headers = new Headers({
       "Content-Type": "application/x-www-form-urlencoded",
     });
@@ -82,8 +97,8 @@ const createApp = ({
     if (address !== null) headers.set("CF-Connecting-IP", address);
     const context = new RouterContextProvider();
     if (address !== null) context.set(peerContext, address);
-    const request = new Request("http://ygoma.test/resource", {
-      method: "POST",
+    const request = new Request(`http://ygoma.test${url}`, {
+      method,
       headers,
     });
     return handle(request, context);
@@ -144,7 +159,7 @@ describe("rateLimit", () => {
     expect(statuses).toEqual([200, 200]);
     expect(refused.status).toBe(429);
     expect(refused.headers.get("Retry-After")).toBe("60");
-    expect(refused.headers.get("Cache-Control")).toBe("no-store");
+    expect(refused.headers.get("Cache-Control")).toBe("private, no-store");
     expect(refused.headers.get("Content-Type")).toBe(
       "text/html; charset=utf-8",
     );
@@ -312,7 +327,7 @@ describe.runIf(isWorkerd)("a broken binding", () => {
         const response = await send(createAddress());
 
         expect(response.status).toBe(503);
-        expect(response.headers.get("Cache-Control")).toBe("no-store");
+        expect(response.headers.get("Cache-Control")).toBe("private, no-store");
         expect(action).not.toHaveBeenCalled();
         expect(error).toHaveBeenCalledWith(
           'rate limit "test-plain" failed',
@@ -343,5 +358,93 @@ describe.runIf(isWorkerd)("a broken binding", () => {
       restoreBinding();
       restoreOther();
     }
+  });
+});
+
+describe("the default rate limit", () => {
+  beforeEach(resetTables);
+  afterEach(restore);
+
+  it("refuses a 61st post from one address", async () => {
+    const send = createApp({});
+    const address = createAddress();
+    const statuses = await post(() => send(address), 61);
+
+    expect(statuses.slice(0, 60).every((status) => status === 200)).toBe(true);
+    expect(statuses[60]).toBe(429);
+    expect(await post(() => send(createAddress()), 1)).toEqual([200]);
+  });
+
+  it("counts a signed-in user apart from the address", async () => {
+    const send = createApp({});
+    const { cookie } = await signInUser("ada");
+    const address = createAddress();
+    await post(() => send(address), 60);
+    const signedIn = await post(() => send(address, cookie), 61);
+
+    expect(signedIn.slice(0, 60).every((status) => status === 200)).toBe(true);
+    expect(signedIn[60]).toBe(429);
+  });
+
+  it("counts every method but GET, HEAD and OPTIONS", async () => {
+    const send = createApp({ action: () => new Response("ok") });
+    const address = createAddress();
+    const reads = await Promise.all(
+      ["GET", "HEAD", "OPTIONS"].map(async (method) => {
+        const responses = await post(() => send(address, "", { method }), 61);
+        return responses.at(-1);
+      }),
+    );
+    const writes = await Promise.all(
+      ["PUT", "patch", "DELETE"].map(async (method) => {
+        const writer = createAddress();
+        const responses = await post(() => send(writer, "", { method }), 61);
+        return responses.at(-1);
+      }),
+    );
+
+    expect(reads.includes(429)).toBe(false);
+    expect(writes).toEqual([429, 429, 429]);
+  });
+
+  it("refuses a client-side post as a route error", async () => {
+    const send = createApp({ isPage: true });
+    const address = createAddress();
+    const options = { url: "/resource.data" };
+    const statuses = await post(() => send(address, "", options), 60);
+    const refused = await send(address, "", options);
+
+    expect(statuses.every((status) => status === 200)).toBe(true);
+    expect(refused.status).toBe(429);
+    // Without it, the client reads the body as an error, not as turbo-stream.
+    expect(refused.headers.has("X-Remix-Response")).toBe(false);
+    expect(refused.headers.get("Cache-Control")).toContain("no-store");
+  });
+
+  it("skips the route patterns the app lists", async () => {
+    const send = createApp({ path: "hooks/*" });
+    const address = createAddress();
+    const options = { url: "/hooks/github" };
+    const statuses = await post(() => send(address, "", options), 61);
+
+    expect(statuses.every((status) => status === 200)).toBe(true);
+  });
+
+  it("answers 503 when the session lookup fails", async () => {
+    const error = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    const action = vi.fn(() => "ok");
+    const send = createApp({ action });
+    const { cookie } = await signInUser("ada");
+    await createAuth.down(getDb("default"));
+    const response = await send(createAddress(), cookie);
+
+    expect(response.status).toBe(503);
+    expect(action).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith(
+      'rate limit "default" could not look the user up',
+      expect.any(Error),
+    );
   });
 });

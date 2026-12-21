@@ -11,7 +11,8 @@ import {
   renderNotFound,
   renderSignInError,
 } from "../flow.server.ts";
-import { checkAuthMiddleware } from "../middleware.server.ts";
+import { checkLimit } from "../../rate-limit/limiter.server.ts";
+import { checkAuthMiddleware } from "../lookup.server.ts";
 import { getAuthConfig } from "../providers.server.ts";
 import { signIn } from "../sessions.server.ts";
 import { handleSilentCallback, serializeLastLogin } from "../silent.server.ts";
@@ -28,8 +29,13 @@ export const loader = async ({
 
   const { name } = provider;
   const url = new URL(request.url);
-  const silentResponse = await handleSilentCallback(request, provider, url);
-  if (silentResponse) return silentResponse;
+  // Counted before the silent path: a forged state cookie makes it call the
+  // provider.
+  const refusal = await checkLimit(context, "auth-oidc-callback");
+  const isRefused = refusal !== null;
+  const silent = await handleSilentCallback(request, provider, url, isRefused);
+  if (silent) return silent;
+  if (refusal) return refusal;
 
   const cookieName = getStateCookieName(name);
   const state = readLoginState(request, cookieName);

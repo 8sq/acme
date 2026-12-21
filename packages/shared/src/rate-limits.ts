@@ -1,5 +1,7 @@
 export type Period = 10 | 60;
 
+// A sustained rate, not a burst cap: Workers count per location, Node per
+// process, so a burst can pass well over `limit`.
 export interface RateLimitRule {
   limit: number;
   /**
@@ -25,7 +27,8 @@ export type RateLimitBudget = RateLimitRule | TieredBudget;
 
 export interface DefaultBudget extends TieredBudget, Partial<RateLimitRule> {
   /**
-   * Paths, matched as routes are, or route ids, that the default cap skips.
+   * Full route patterns that the default cap skips, such as "/hooks/:id" for
+   * `prefix("hooks", [route(":id", ...)])`. Each must match a route.
    */
   skip?: readonly string[];
 }
@@ -93,11 +96,15 @@ const readRule = (name: string, value: unknown): RateLimitRule => {
   return { limit: limit as number, period };
 };
 
+const isPattern = (entry: unknown) => {
+  return typeof entry === "string" && entry.startsWith("/");
+};
+
 const readSkip = (name: string, value: unknown) => {
   const isList = Array.isArray(value);
   const entries: unknown[] = isList ? value : [];
-  if (!isList || entries.some((entry) => typeof entry !== "string")) {
-    fail(name, "needs skip to be a list of paths or route ids");
+  if (!isList || !entries.every((entry) => isPattern(entry))) {
+    fail(name, 'needs skip to be a list of route patterns, such as "/hooks/*"');
   }
   return entries as string[];
 };
@@ -206,4 +213,45 @@ export const resolveRateLimits = (config: unknown = {}): ResolvedRateLimits => {
   }
   checkBindings(budgets);
   return budgets;
+};
+
+/**
+ * A route pattern without its outer slashes, as the default cap compares them.
+ */
+export const normalizeRoutePattern = (pattern: string) => {
+  return pattern.replaceAll(/\/{2,}/gu, "/").replaceAll(/^\/|\/$/gu, "");
+};
+
+interface RouteEntry {
+  path?: string;
+  parentId?: string;
+}
+
+// As React Router joins it for middleware: each parent's path, then its own.
+const getRoutePattern = (routes: Record<string, RouteEntry>, id: string) => {
+  const paths: string[] = [];
+  for (let route = routes[id]; route; route = routes[route.parentId ?? ""]) {
+    paths.unshift(route.path ?? "");
+  }
+  return normalizeRoutePattern(paths.join("/"));
+};
+
+/**
+ * Throws when a `default.skip` entry matches no route.
+ */
+export const checkSkippedRoutes = (
+  budgets: ResolvedRateLimits,
+  routes: Record<string, RouteEntry | undefined>,
+) => {
+  const entries = routes as Record<string, RouteEntry>;
+  const patterns = new Set(
+    Object.keys(entries).map((id) => getRoutePattern(entries, id)),
+  );
+  const unmatched = (budgets.default?.skip ?? []).filter((pattern) => {
+    return !patterns.has(normalizeRoutePattern(pattern));
+  });
+  if (unmatched.length > 0) {
+    const list = unmatched.map((pattern) => JSON.stringify(pattern)).join(", ");
+    throw new Error(`rate limit "default" skips ${list}, which no route has`);
+  }
 };

@@ -1,14 +1,20 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import { checkLimit } from "../../rate-limit/limiter.server.ts";
+import {
+  findKnownDevice,
+  getIdentifierKey,
+  redirectSignedIn,
+} from "../devices.server.ts";
 import {
   escapeHtml,
   getOrigin,
   readReturnTo,
-  redirectTo,
   renderNotFound,
   renderTooLarge,
 } from "../flow.server.ts";
 import {
   findPasswordAccount,
+  type PasswordAccount,
   signInWithPassword,
 } from "../password-accounts.server.ts";
 import type { PasswordConfig } from "../password-config.server.ts";
@@ -20,7 +26,6 @@ import {
   renderForm,
 } from "../password-pages.server.ts";
 import { normalizeIdentifier } from "../password-rules.server.ts";
-import { clearLastLogin } from "../silent.server.ts";
 
 const path = "/auth/sign-in";
 
@@ -70,10 +75,31 @@ export const loader = ({ request, context }: LoaderFunctionArgs) => {
   return render(config, readReturnTo(value, getOrigin(request)));
 };
 
+// A known device has its own budget, so guessing cannot lock its owner out.
+const checkAccountLimit = async (
+  { request, context }: ActionFunctionArgs,
+  config: PasswordConfig,
+  { identifier, normalized }: { identifier: string; normalized: string | null },
+  account: PasswordAccount | null,
+) => {
+  const device = findKnownDevice(request, account, config);
+  if (device !== null) {
+    return checkLimit(context, "auth-password-device", device);
+  }
+
+  const key = getIdentifierKey(config, identifier, normalized);
+  return checkLimit(context, "auth-password-identifier", key);
+};
+
 // Wrong password, unknown user and refused hash look and cost the same.
-export const action = async ({ request, context }: ActionFunctionArgs) => {
+// The address budget comes first, before the body, any query or hash.
+export const action = async (args: ActionFunctionArgs) => {
+  const { request, context } = args;
   const config = findPasswordConfig(request, context, path);
   if (!config) return renderNotFound();
+
+  const addressRefusal = await checkLimit(context, "auth-password-address");
+  if (addressRefusal) return addressRefusal;
 
   const fields = await readFields(request, [
     "identifier",
@@ -85,7 +111,11 @@ export const action = async ({ request, context }: ActionFunctionArgs) => {
   const { identifier, password } = fields;
   const returnTo = readReturnTo(fields.returnTo, getOrigin(request));
   const normalized = normalizeIdentifier(identifier);
-  const account = normalized && (await findPasswordAccount(normalized));
+  const account = normalized ? await findPasswordAccount(normalized) : null;
+  const typed = { identifier, normalized };
+  const refusal = await checkAccountLimit(args, config, typed, account);
+  if (refusal) return refusal;
+
   const stored = account ? account.passwordHash : null;
   const verification = await verifyPassword(password, stored, config);
   if (verification.result === "busy") return renderBusy();
@@ -99,8 +129,10 @@ export const action = async ({ request, context }: ActionFunctionArgs) => {
   const cookie = isMatch
     ? await signInWithPassword(request, account, newHash)
     : null;
-  if (cookie === null) return render(config, returnTo, identifier, 400);
+  if (!account || cookie === null) {
+    return render(config, returnTo, identifier, 400);
+  }
 
-  // Without the clear, a silent OIDC sign-in would swap in the last OIDC user.
-  return redirectTo(returnTo, [cookie, clearLastLogin()]);
+  const { userId, generation } = account;
+  return redirectSignedIn(returnTo, cookie, { config, userId, generation });
 };

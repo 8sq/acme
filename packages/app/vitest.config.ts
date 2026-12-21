@@ -17,6 +17,7 @@ const rateLimits = resolveRateLimits({
   },
   "test-members": { user: { limit: 1, period: 60 } },
   "test-guests": { anonymous: { limit: 1, period: 60 } },
+  default: { skip: ["/hooks/*"] },
 });
 // What @acme/vite stamps in an app.
 const define = {
@@ -38,7 +39,10 @@ const postgres: TestProjectInlineConfiguration[] = postgresUrl
           include,
           exclude,
           globalSetup: ["testing/postgres-cleanup.ts"],
-          setupFiles: ["testing/postgres-database.ts"],
+          setupFiles: [
+            "testing/postgres-database.ts",
+            "testing/rate-limits-node.ts",
+          ],
           provide: { database: "postgres" },
         },
       },
@@ -48,7 +52,7 @@ const postgres: TestProjectInlineConfiguration[] = postgresUrl
 export default defineConfig({
   test: {
     projects: [
-      { test: { name: "node", include: [serverTests] } },
+      { define, test: { name: "node", include: [serverTests] } },
       {
         define,
         test: {
@@ -60,6 +64,7 @@ export default defineConfig({
             DEFAULT_DATABASE_URL: "sqlite::memory:",
             AUDIT_DATABASE_URL: "sqlite::memory:",
           },
+          setupFiles: ["testing/rate-limits-node.ts"],
           provide: { database: "sqlite" },
         },
       },

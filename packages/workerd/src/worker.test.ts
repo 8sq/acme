@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
+import * as build from "virtual:react-router/server-build";
 import worker from "./worker.ts";
 
 vi.mock("virtual:react-router/server-build", () => {
@@ -25,10 +26,13 @@ vi.mock("virtual:react-router/server-build", () => {
   };
 });
 
-const fetchWorker = async (path: string, init?: RequestInit) => {
+const sendToWorker = (path: string, init?: RequestInit) => {
   const request = new Request(`https://app.example${path}`, init);
-  const response = await worker.fetch(request, env as { ASSETS: Fetcher });
-  return response.text();
+  return worker.fetch(request, env as { ASSETS: Fetcher });
+};
+
+const fetchWorker = async (path: string, init?: RequestInit) => {
+  return (await sendToWorker(path, init)).text();
 };
 
 describe("the worker", () => {
@@ -42,6 +46,20 @@ describe("the worker", () => {
 
   it("serves an asset, and the app where there is none", async () => {
     expect(await fetchWorker("/logo.svg")).toBe("logo");
+    expect(await fetchWorker("/echo")).toBe("page");
+  });
+
+  // vitest.config.ts skips "/echo" in the default rate limit.
+  it("fails every request while a skipped pattern has no route", async () => {
+    const { routes } = build as { routes: Record<string, { path: string }> };
+    const echo = routes.echo ?? { path: "" };
+    echo.path = "renamed";
+    const sent = sendToWorker("/renamed", { method: "POST" }).finally(() => {
+      echo.path = "echo";
+    });
+    const message = 'rate limit "default" skips "/echo", which no route has';
+
+    await expect(sent).rejects.toThrow(message);
     expect(await fetchWorker("/echo")).toBe("page");
   });
 });

@@ -107,7 +107,8 @@ describe("rate limits on a Node build", () => {
     expect(getOutput()).not.toContain("http://localhost:");
   });
 
-  // As a server calling the build itself, not its `fetch`, would.
+  // As a server calling the build itself, not its `fetch`, would. The default
+  // cap counts the post first.
   it("answer 503 without the socket's address, failing the health check", async () => {
     vi.stubEnv("TRUSTED_PROXIES", "");
     const error = vi
@@ -128,7 +129,7 @@ describe("rate limits on a Node build", () => {
       checks: { rateLimit: "fail" },
     });
     expect(error).toHaveBeenCalledWith(
-      'rate limit "search" found no client address',
+      'rate limit "default" found no client address',
     );
     vi.unstubAllEnvs();
     error.mockRestore();

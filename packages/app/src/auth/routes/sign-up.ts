@@ -1,13 +1,17 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import { checkLimit } from "../../rate-limit/limiter.server.ts";
 import { breachedError, isBreached } from "../breaches.server.ts";
 import {
   getOrigin,
   readReturnTo,
-  redirectTo,
   renderNotFound,
   renderTooLarge,
 } from "../flow.server.ts";
-import { createPasswordAccount } from "../password-accounts.server.ts";
+import { redirectSignedIn } from "../devices.server.ts";
+import {
+  createPasswordAccount,
+  firstGeneration,
+} from "../password-accounts.server.ts";
 import { hashPassword } from "../password-hash.server.ts";
 import {
   findPasswordConfig,
@@ -21,7 +25,6 @@ import {
   normalizeUsername,
 } from "../password-rules.server.ts";
 import { signIn } from "../sessions.server.ts";
-import { clearLastLogin } from "../silent.server.ts";
 
 const path = "/auth/sign-up";
 const takenErrors = {
@@ -78,9 +81,13 @@ export const loader = ({ request, context }: LoaderFunctionArgs) => {
   return render(readReturnTo(value, getOrigin(request)));
 };
 
+// Every post counts, not only new accounts: "taken" answers enumerate them.
 export const action = async ({ request, context }: ActionFunctionArgs) => {
   const config = findSignUpConfig(request, context, path);
   if (!config) return renderNotFound();
+
+  const refusal = await checkLimit(context, "auth-sign-up");
+  if (refusal) return refusal;
 
   const fields = await readFields(request, [
     "username",
@@ -120,6 +127,8 @@ export const action = async ({ request, context }: ActionFunctionArgs) => {
     return render(returnTo, { username, email, errors: takenList });
   }
 
-  const cookie = await signIn(request, created.userId);
-  return redirectTo(returnTo, [cookie, clearLastLogin()]);
+  const { userId } = created;
+  const cookie = await signIn(request, userId);
+  const generation = firstGeneration;
+  return redirectSignedIn(returnTo, cookie, { config, userId, generation });
 };

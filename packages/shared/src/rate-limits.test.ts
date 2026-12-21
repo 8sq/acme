@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { builtInBudgets, resolveRateLimits } from "./rate-limits.ts";
+import {
+  builtInBudgets,
+  checkSkippedRoutes,
+  resolveRateLimits,
+} from "./rate-limits.ts";
 
 const resolve = (config: unknown) => {
   return () => resolveRateLimits(config);
@@ -137,6 +141,7 @@ describe("resolveRateLimits", () => {
     ],
     [{ default: { skip: "/webhooks" } }, '"default" needs skip to be a list'],
     [{ default: { skip: [1] } }, '"default" needs skip to be a list'],
+    [{ default: { skip: ["webhooks/*"] } }, "a list of route patterns"],
   ])("refuses %j", (config, message) => {
     expect(resolve(config)).toThrow(message);
   });
@@ -154,5 +159,40 @@ describe("resolveRateLimits", () => {
 
   it("refuses a config that is not an object", () => {
     expect(resolve([])).toThrow("rateLimits must be an object");
+  });
+});
+
+describe("checkSkippedRoutes", () => {
+  const routes = {
+    root: { path: "" },
+    hooks: { path: "hooks/", parentId: "root" },
+    hook: { path: ":id", parentId: "hooks" },
+    layout: { parentId: "root" },
+    feed: { path: "feed/*", parentId: "layout" },
+  };
+  const check = (skip: string[]) => {
+    const budgets = resolveRateLimits({ default: { skip } });
+    return () => {
+      checkSkippedRoutes(budgets, routes);
+    };
+  };
+
+  it("takes full patterns, joined through parents as React Router does", () => {
+    expect(
+      check(["/hooks/:id", "/hooks/:id/", "/feed/*", "/hooks"]),
+    ).not.toThrow();
+  });
+
+  it("throws for an entry that matches no route", () => {
+    expect(check(["/hooks/:id", "/:id", "/feed"])).toThrow(
+      'rate limit "default" skips "/:id", "/feed", which no route has',
+    );
+  });
+
+  it("passes with nothing to skip", () => {
+    const budgets = resolveRateLimits();
+    expect(() => {
+      checkSkippedRoutes(budgets, routes);
+    }).not.toThrow();
   });
 });
