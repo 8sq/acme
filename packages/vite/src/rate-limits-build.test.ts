@@ -41,6 +41,8 @@ await buildApp();
 describe("rate limits on a Node build", () => {
   afterEach(async () => {
     const closing = servers.map(async ({ child }) => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+
       child.kill();
       await once(child, "close");
     });
@@ -60,9 +62,12 @@ describe("rate limits on a Node build", () => {
   });
 
   it("ignore X-Forwarded-For from an untrusted peer, warning once", async () => {
-    const { port, getOutput } = await serve();
+    const { child, port, getOutput } = await serve();
     const hops = ["203.0.113.1", "203.0.113.2", "203.0.113.3"];
     const statuses = await postEach(port, "/search", hops);
+    // The log can arrive after the responses: read it once the server closed.
+    child.kill();
+    await once(child, "close");
     const warning =
       "X-Forwarded-For came from 127.0.0.1, a proxy probably missing from TRUSTED_PROXIES";
 

@@ -80,7 +80,9 @@ export const post = async (
   headers: Record<string, string>,
 ) => {
   const type = "application/x-www-form-urlencoded";
+  // Not localhost: it resolves to ::1 on some hosts, changing the peer.
   const posting = request({
+    host: "127.0.0.1",
     port,
     path: url,
     method: "POST",
