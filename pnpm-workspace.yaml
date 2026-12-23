@@ -23,7 +23,7 @@ catalog:
   "@types/react": "19.3.4"
   "@types/react-dom": "19.3.0"
   better-sqlite3: "13.2.0"
-  isbot: "5.2.5"
+  isbot: "5.2.6"
   kysely: "0.29.9"
   kysely-cloudflare: "0.2.0"
   openid-client: "6.9.1"
