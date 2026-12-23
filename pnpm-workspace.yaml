@@ -12,9 +12,9 @@ allowBuilds:
 savePrefix: ""
 
 catalog:
-  "@cloudflare/vite-plugin": "1.72.2"
-  "@cloudflare/vitest-plugin": "1.11.3"
-  "@cloudflare/workers-types": "5.20261210.1"
+  "@cloudflare/vite-plugin": "1.72.3"
+  "@cloudflare/vitest-plugin": "1.13.0"
+  "@cloudflare/workers-types": "5.20261217.1"
   "@react-router/dev": "8.5.4"
   "@react-router/serve": "8.5.4"
   "@types/better-sqlite3": "9.6.0"
@@ -37,4 +37,4 @@ catalog:
   typescript: "7.0.2"
   vite: "8.4.2"
   vitest: "5.1.2"
-  wrangler: "4.173.1"
+  wrangler: "4.176.0"
