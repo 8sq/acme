@@ -31,6 +31,15 @@ describe("resolveRateLimits", () => {
     });
   });
 
+  it("takes a name that every object inherits", () => {
+    const rule = { limit: 5, period: 60 };
+    const budgets = resolveRateLimits({ constructor: rule });
+
+    expect(budgets.constructor).toEqual({
+      tiers: { all: { ...rule, binding: "RATE_LIMIT_CONSTRUCTOR" } },
+    });
+  });
+
   it("adds the app's budgets, plain or with tiers", () => {
     const budgets = resolveRateLimits({
       search: {

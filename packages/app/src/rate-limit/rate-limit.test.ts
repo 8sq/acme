@@ -232,11 +232,14 @@ describe("rateLimit", () => {
     expect(await response.json()).toEqual(user);
   });
 
-  it("throws for a name missing from the config", () => {
-    expect(() => rateLimit("test-missing" as "test-plain")).toThrow(
-      `rate limit "test-missing" is not in @acme/vite's rateLimits`,
-    );
-  });
+  it.each(["test-missing", "constructor"])(
+    "throws for %s, missing from the config",
+    (name) => {
+      expect(() => rateLimit(name as "test-plain")).toThrow(
+        `rate limit "${name}" is not in @acme/vite's rateLimits`,
+      );
+    },
+  );
 
   it("fails the request without authMiddleware on the root route", async () => {
     const action = vi.fn(() => "ok");
@@ -358,6 +361,39 @@ describe.runIf(isWorkerd)("a broken binding", () => {
       restoreBinding();
       restoreOther();
     }
+  });
+});
+
+describe.runIf(!isWorkerd)("a full store", () => {
+  beforeEach(resetTables);
+  afterEach(restore);
+
+  it("answers 503, leaving the log to the store", async () => {
+    const error = vi.spyOn(console, "error").mockReturnValue();
+    const { hitRateLimit } = await import("#runtime/rate-limit");
+    vi.mocked(hitRateLimit).mockResolvedValueOnce(null);
+    const action = vi.fn(() => "ok");
+    const send = createApp({ action });
+    const response = await send(createAddress());
+
+    expect(response.status).toBe(503);
+    expect(action).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+});
+
+describe.runIf(!isWorkerd)("a connection already closed", () => {
+  beforeEach(resetTables);
+  afterEach(restore);
+
+  it("is counted, and leaves the health check passing", async () => {
+    vi.spyOn(console, "warn").mockReturnValue();
+    const send = createApp({ middleware: [rateLimit("test-plain")] });
+    const statuses = await post(() => send(""), 3);
+    const { checks } = await runHealthChecks();
+
+    expect(statuses).toEqual([200, 200, 429]);
+    expect(checks.rateLimit).toBe("pass");
   });
 });
 

@@ -39,7 +39,7 @@ export const describeRateLimitStore = (
       const allowed = await store.hit("key", 1, 10);
 
       expect(refused).toEqual({ allowed: false, retryAfter: 10 });
-      expect(allowed.allowed).toBe(true);
+      expect(allowed?.allowed).toBe(true);
     });
 
     it("never counts a refused hit", async () => {
@@ -54,7 +54,7 @@ export const describeRateLimitStore = (
         await store.hit("key", 1, 10),
       ];
 
-      expect(results.map(({ allowed }) => allowed)).toEqual([true, false]);
+      expect(results.map((hit) => hit?.allowed)).toEqual([true, false]);
     });
 
     it("counts each key and period apart", async () => {
@@ -67,11 +67,7 @@ export const describeRateLimitStore = (
         await store.hit("first", 1, 60),
       ];
 
-      expect(results.map(({ allowed }) => allowed)).toEqual([
-        true,
-        true,
-        false,
-      ]);
+      expect(results.map((hit) => hit?.allowed)).toEqual([true, true, false]);
     });
 
     it("waits at least a second at a window's last moment", async () => {

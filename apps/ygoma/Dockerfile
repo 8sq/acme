@@ -45,9 +45,9 @@ EXPOSE 3000
 # a new one. Users move on sign-in; dropping the old one locks out the rest,
 # and dumps stolen with the old one stay crackable.
 # Rate limits count by client address: behind a proxy, set TRUSTED_PROXIES to
-# its addresses as CIDRs (or unix for a Unix socket), else every request counts
-# as the proxy's. Unset trusts none. Docker's userland proxy (published ports
-# without iptables) makes every client the gateway's address: avoid it.
+# its addresses as CIDRs, else every request counts as the proxy's. Unset trusts
+# none. Docker's userland proxy (published ports without iptables) makes every
+# client the gateway's address: avoid it.
 # Each replica counts on its own: 3 replicas allow up to 3 times each limit.
 
 # Through node: the slim image has neither curl nor wget.

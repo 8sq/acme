@@ -22,7 +22,7 @@ const hitTimeoutMs = 1000;
 let hasMissedAddress = false;
 
 const getBudget = (name: string) => {
-  const budget = budgets[name];
+  const budget = Object.hasOwn(budgets, name) ? budgets[name] : undefined;
   if (!budget) {
     throw new Error(`rate limit "${name}" is not in @acme/vite's rateLimits`);
   }
@@ -129,9 +129,13 @@ export const checkLimit = async (
   try {
     const parts = [getRateLimitScope(), name, tier, subject];
     const hashed = await hashKey(parts);
-    const hit = hitRateLimit(rule.binding, hashed, rule.limit, rule.period);
-    const { allowed, retryAfter } = await withTimeout(hit);
-    return allowed ? null : renderTooMany(retryAfter);
+    const hit = await withTimeout(
+      hitRateLimit(rule.binding, hashed, rule.limit, rule.period),
+    );
+    // Not counted: the store is full and has logged so itself.
+    if (hit === null) return renderUnavailable();
+
+    return hit.allowed ? null : renderTooMany(hit.retryAfter);
   } catch (error) {
     console.error(`rate limit "${name}" failed`, error);
     return renderUnavailable();

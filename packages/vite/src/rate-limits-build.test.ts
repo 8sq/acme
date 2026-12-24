@@ -107,7 +107,7 @@ describe("rate limits on a Node build", () => {
 
     expect(child.exitCode).toBe(1);
     expect(getOutput()).toContain(
-      'TRUSTED_PROXIES needs comma-separated CIDRs or unix, not "10.0.0.0/"',
+      'TRUSTED_PROXIES needs comma-separated CIDRs, not "10.0.0.0/"',
     );
     expect(getOutput()).not.toContain("http://localhost:");
   });

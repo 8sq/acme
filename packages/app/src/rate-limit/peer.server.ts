@@ -1,4 +1,4 @@
 import { createContext } from "react-router";
 
-// The socket's address on Node, empty for a Unix socket; Workers need none.
+// Set on Node only: the socket's address, empty once the connection closed.
 export const peerContext = createContext<string | null>(null);

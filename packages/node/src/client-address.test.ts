@@ -43,12 +43,13 @@ describe("parseTrustedProxies", () => {
     "[fc00::]/7",
     "fe80::%eth0/10",
     "::ffff:10.0.0.0/104",
-    "UNIX",
+    "unix",
+    "10.0.0.0/8, unix",
     "10.0.0.0/8,",
     "10.0.0.0/8,,fc00::/7",
   ])("refuses %j", (value) => {
     expect(() => parseTrustedProxies(value)).toThrow(
-      "TRUSTED_PROXIES needs comma-separated CIDRs or unix",
+      "TRUSTED_PROXIES needs comma-separated CIDRs, not",
     );
   });
 
@@ -67,7 +68,6 @@ describe("parseTrustedProxies", () => {
     expect(resolveClientAddress("10.0.0.2", "203.0.113.7", trusted)).toBe(
       "10.0.0.2",
     );
-    expect(trusted.unix).toBe(false);
   });
 
   it("bounds ranges by prefix, and a bare address by itself", () => {
@@ -173,15 +173,14 @@ describe("resolveClientAddress", () => {
     expect(resolve("fe80::1%eth0", null)).toBe("fe80:0:0:0::/64");
   });
 
-  it("trusts a Unix socket only when told to", () => {
+  it("never trusts the header of a connection already closed", () => {
     expect(resolve("", "203.0.113.7")).toBe("unknown");
-    expect(resolve("", "203.0.113.7", "unix")).toBe("203.0.113.7");
-    expect(resolve("", "203.0.113.7, 10.0.0.1", "unix,10.0.0.0/8")).toBe(
-      "203.0.113.7",
-    );
-    expect(resolve("", "10.0.0.1", "unix, 10.0.0.0/8")).toBe("unknown");
-    expect(warn).toHaveBeenCalledWith(
-      'rate limits count requests over a Unix socket TRUSTED_PROXIES lacks as one client, "unknown"',
+    expect(resolve("", "203.0.113.7, 10.0.0.1")).toBe("unknown");
+    expect(resolve("", "203.0.113.7", "")).toBe("unknown");
+    expect(resolve("", "not-an-ip")).toBe("unknown");
+    expect(resolve("", null)).toBe("unknown");
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      'rate limits count requests whose connection already closed as one client, "unknown"',
     );
   });
 

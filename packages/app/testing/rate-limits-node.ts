@@ -20,7 +20,7 @@ const hitRateLimit = (
 
 vi.mock("#runtime/rate-limit", async (importOriginal) => {
   const runtime = await importOriginal<typeof import("#runtime/rate-limit")>();
-  return { ...runtime, hitRateLimit };
+  return { ...runtime, hitRateLimit: vi.fn(hitRateLimit) };
 });
 
 // oxlint-disable-next-line vitest/require-top-level-describe -- every test's

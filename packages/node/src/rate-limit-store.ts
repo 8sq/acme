@@ -4,16 +4,13 @@ export interface Hit {
   retryAfter: number;
 }
 
-// A refused hit does not count.
+// A refused hit does not count. Null: the store is full, which it has logged.
 export interface RateLimitStore {
-  hit: (key: string, limit: number, periodSeconds: number) => Promise<Hit>;
-}
-
-export class StoreFullError extends Error {
-  public constructor(maxEntries: number) {
-    super(`the rate limit store holds its ${maxEntries} keys`);
-    this.name = "StoreFullError";
-  }
+  hit: (
+    key: string,
+    limit: number,
+    periodSeconds: number,
+  ) => Promise<Hit | null>;
 }
 
 interface Window {
@@ -26,6 +23,24 @@ export interface MemoryStoreOptions {
   now?: () => number;
 }
 
+// Logs once until a window frees keys: a flood must not fill the log too.
+const createFullLog = (maxEntries: number) => {
+  let hasLogged = false;
+  const write = () => {
+    if (hasLogged) return;
+
+    hasLogged = true;
+    const effect = "new keys get a 503 until a window ends";
+    console.error(
+      `the rate limit store holds its ${maxEntries} keys: ${effect}`,
+    );
+  };
+  const reset = () => {
+    hasLogged = false;
+  };
+  return { write, reset };
+};
+
 // One map per period, dropped whole once its window ends: no timer to stop.
 export const createMemoryStore = ({
   maxEntries,
@@ -33,12 +48,14 @@ export const createMemoryStore = ({
 }: MemoryStoreOptions): RateLimitStore => {
   const windows = new Map<number, Window>();
   let size = 0;
+  const fullLog = createFullLog(maxEntries);
 
   const getWindow = (periodMs: number, time: number) => {
     for (const [period, window] of windows) {
       // `!==`: a clock set back starts a new window too.
       if (window.index !== Math.floor(time / period)) {
         size -= window.counts.size;
+        if (window.counts.size > 0) fullLog.reset();
         windows.delete(period);
       }
     }
@@ -59,7 +76,8 @@ export const createMemoryStore = ({
     const count = counts.get(key);
     // Evicting a live counter would reset its limit.
     if (count === undefined && size >= maxEntries) {
-      return Promise.reject(new StoreFullError(maxEntries));
+      fullLog.write();
+      return Promise.resolve(null);
     }
 
     if ((count ?? 0) >= limit) {

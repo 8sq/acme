@@ -14,6 +14,11 @@ export interface RateLimitRule {
  * Signed out counts by address, signed in by user id.
  *
  * A missing tier refuses its group with a 403.
+ *
+ * Signed-in users have no address cap: each account gets its own `user` budget.
+ *
+ * A request with a session cookie costs one database read, unless its page
+ * already calls `getUser()`.
  */
 export interface TieredBudget {
   anonymous?: RateLimitRule;
@@ -198,7 +203,9 @@ export const resolveRateLimits = (config: unknown = {}): ResolvedRateLimits => {
       fail(name, "cannot skip paths: only default can");
     }
 
-    const builtIn = builtInBudgets[name];
+    const builtIn = Object.hasOwn(builtInBudgets, name)
+      ? builtInBudgets[name]
+      : undefined;
     const builtInRules = builtIn && readRules(name, builtIn);
     // `default: { skip }` alone keeps the built-in numbers.
     const hasNumbers = Object.keys(numbers).length > 0 || !builtIn;

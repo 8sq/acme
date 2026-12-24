@@ -76,6 +76,7 @@ export const loader = ({ request, context }: LoaderFunctionArgs) => {
 };
 
 // A known device has its own budget, so guessing cannot lock its owner out.
+// Accepted: its holder can test whether an email belongs to that same account.
 const checkAccountLimit = async (
   { request, context }: ActionFunctionArgs,
   config: PasswordConfig,

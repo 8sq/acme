@@ -7,11 +7,6 @@ import {
   parseIp,
 } from "@acme/shared/address";
 
-export interface TrustedProxies {
-  ranges: BlockList;
-  unix: boolean;
-}
-
 const getFamily = ({ version }: Address) => {
   return version === 4 ? "ipv4" : "ipv6";
 };
@@ -36,7 +31,7 @@ const addRange = (ranges: BlockList, entry: string) => {
   // Written as IPv6, a mapped range would need its prefix moved too.
   const isMapped = address?.version === 4 && text.includes(":");
   if (!address || isMapped || extra !== undefined || !(prefix <= width)) {
-    const rule = "needs comma-separated CIDRs or unix";
+    const rule = "needs comma-separated CIDRs";
     throw new Error(`TRUSTED_PROXIES ${rule}, not ${JSON.stringify(entry)}`);
   }
   if (prefix === 0) {
@@ -47,17 +42,13 @@ const addRange = (ranges: BlockList, entry: string) => {
   ranges.addSubnet(formatAddress(address), prefix, getFamily(address));
 };
 
-// Unset or empty trusts no proxy. `unix` trusts requests over a Unix socket.
-export const parseTrustedProxies = (value = ""): TrustedProxies => {
-  const trusted = { ranges: new BlockList(), unix: false };
+// Unset or empty trusts no proxy.
+export const parseTrustedProxies = (value = "") => {
+  const trusted = new BlockList();
   if (value.trim() === "") return trusted;
 
   for (const entry of value.split(",").map((part) => part.trim())) {
-    if (entry === "unix") {
-      trusted.unix = true;
-    } else {
-      addRange(trusted.ranges, entry);
-    }
+    addRange(trusted, entry);
   }
   return trusted;
 };
@@ -102,9 +93,9 @@ const warnForwarded = (peer: Address) => {
 };
 
 const resolveForwarded = (
-  peer: Address | null,
+  peer: Address,
   forwardedFor: string | null,
-  trusted: TrustedProxies,
+  trusted: BlockList,
 ) => {
   const hops = (forwardedFor ?? "").split(",").map((hop) => hop.trim());
   if (hops.every((hop) => hop === "")) {
@@ -119,30 +110,28 @@ const resolveForwarded = (
     if (!address) {
       return countAsUnknown("X-Forwarded-For hops that are not addresses");
     }
-    if (!isIn(trusted.ranges, address)) return getAddressKey(address);
+    if (!isIn(trusted, address)) return getAddressKey(address);
   }
-  return peer
-    ? getAddressKey(peer)
-    : countAsUnknown("requests through trusted proxies alone");
+  return getAddressKey(peer);
 };
 
-// An empty `peer` is a Unix socket.
+// A connection the client already reset has an empty `peer`: never trust it.
 export const resolveClientAddress = (
   peer: string,
   forwardedFor: string | null,
-  trusted: TrustedProxies,
+  trusted: BlockList,
 ) => {
-  const isUnix = peer === "";
-  const address = isUnix ? null : parseHop(peer);
-  if (!isUnix && !address)
-    return countAsUnknown("peers that are not addresses");
-
-  const isTrusted = address ? isIn(trusted.ranges, address) : trusted.unix;
-  if (isTrusted) return resolveForwarded(address, forwardedFor, trusted);
-
-  if (!address) {
-    return countAsUnknown("requests over a Unix socket TRUSTED_PROXIES lacks");
+  if (peer === "") {
+    return countAsUnknown("requests whose connection already closed");
   }
+
+  const address = parseHop(peer);
+  if (!address) return countAsUnknown("peers that are not addresses");
+
+  if (isIn(trusted, address)) {
+    return resolveForwarded(address, forwardedFor, trusted);
+  }
+
   if (forwardedFor !== null && isIn(privateRanges, address)) {
     warnForwarded(address);
   }

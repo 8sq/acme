@@ -6,7 +6,7 @@ import { createMemoryStore } from "./rate-limit-store.ts";
 const trustedProxies = parseTrustedProxies(
   __ACME_DEV_SERVER__ ? "" : process.env.TRUSTED_PROXIES,
 );
-// About 20 MB of keys. A full store refuses new keys until a window ends.
+// About 12 MB of keys. A full store refuses new keys until a window ends.
 const store = createMemoryStore({ maxEntries: 100_000 });
 
 /**
