@@ -30,5 +30,10 @@ export default defineConfig({
       },
     }),
   ],
+  define: {
+    __ACME_RATE_LIMITS__: JSON.stringify({
+      default: { tiers: {}, skip: ["/echo"] },
+    }),
+  },
   test: { provide: { d1Rest } },
 });

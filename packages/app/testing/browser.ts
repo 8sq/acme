@@ -1,17 +1,25 @@
+import { RouterContextProvider } from "react-router";
+import { peerContext } from "../src/rate-limit/peer.server.ts";
 import { createAuthApp } from "./sign-in.ts";
 
 export const origin = "http://ygoma.test";
 
 // Keeps cookies as a browser would, ignoring their attributes but Max-Age=0.
-export const createBrowser = (app = createAuthApp()) => {
+// Sends from `address`, as Workers (the header) and Node (the socket) see it.
+export const createBrowser = (
+  app = createAuthApp(),
+  address = "198.51.100.7",
+) => {
   const jar = new Map<string, string>();
   const send = async (url: string, init: RequestInit = {}) => {
     const headers = new Headers(init.headers);
+    headers.set("CF-Connecting-IP", address);
     const cookie = [...jar].map(([name, value]) => `${name}=${value}`);
     if (cookie.length > 0) headers.set("Cookie", cookie.join("; "));
-    const response = await app(
-      new Request(new URL(url, origin), { ...init, headers }),
-    );
+    const context = new RouterContextProvider();
+    context.set(peerContext, address);
+    const request = new Request(new URL(url, origin), { ...init, headers });
+    const response = await app(request, context);
     for (const setCookie of response.headers.getSetCookie()) {
       const [pair = "", ...attributes] = setCookie.split("; ");
       const [name = "", value = ""] = pair.split("=");

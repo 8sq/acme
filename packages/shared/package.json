@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./address": "./src/address.ts",
+    "./rate-limits": "./src/rate-limits.ts",
     "./rules": "./src/rules.ts",
     "./sql": "./src/sql.ts"
   },

@@ -1,66 +1,9 @@
-import {
-  createContext,
-  type MiddlewareFunction,
-  type RouterContextProvider,
-} from "react-router";
+import type { MiddlewareFunction } from "react-router";
 import { runtime } from "#runtime";
-import {
-  findSession,
-  renewSession,
-  type Session,
-  setsSessionCookie,
-} from "./sessions.server.ts";
+import { checkDefaultLimit } from "../rate-limit/limiter.server.ts";
+import { lookupContext, type SessionLookup } from "./lookup.server.ts";
+import { renewSession, setsSessionCookie } from "./sessions.server.ts";
 import { getSilentRedirect } from "./silent.server.ts";
-import type { User } from "./users.server.ts";
-
-interface SessionLookup {
-  request: Request;
-  session?: Promise<Session | null>;
-  isClosed: boolean;
-}
-
-const lookupContext = createContext<SessionLookup | null>(null);
-
-const getLookup = (
-  context: Readonly<RouterContextProvider>,
-  caller: string,
-) => {
-  const lookup = context.get(lookupContext);
-  if (lookup === null) {
-    throw new Error(`${caller} needs authMiddleware on the root route`);
-  }
-
-  return lookup;
-};
-
-// authMiddleware's cross-site check keeps other sites from posting to routes.
-export const checkAuthMiddleware = (
-  context: Readonly<RouterContextProvider>,
-  route: string,
-) => {
-  getLookup(context, route);
-};
-
-/**
- * The signed-in user, or null. Queries once per request, on the first call.
- *
- * Make that call before the loader or action returns, never in a promise it
- * leaves pending: the response headers depend on it.
- */
-export const getUser = async (
-  context: Readonly<RouterContextProvider>,
-): Promise<User | null> => {
-  const lookup = getLookup(context, "getUser()");
-  if (lookup.session === undefined && lookup.isClosed) {
-    const message =
-      "the first getUser() came after the loaders and actions returned";
-    throw new Error(message);
-  }
-
-  lookup.session ??= findSession(lookup.request);
-  const session = await lookup.session;
-  return session?.user ?? null;
-};
 
 // Some CDNs obey these over Cache-Control.
 const cdnCacheHeaders = [
@@ -105,12 +48,13 @@ const renew = async ({ request, session }: SessionLookup) => {
 };
 
 /**
- * Lets loaders and actions call `getUser()`, and refuses cross-site posts.
+ * Lets loaders and actions call `getUser()`, refuses cross-site posts and caps
+ * posts with the `default` rate limit.
  *
  * Put it first in the root route's `middleware`.
  */
 export const authMiddleware: MiddlewareFunction<Response> = async (
-  { request, context },
+  { request, context, pattern },
   next,
 ) => {
   if (isCrossSite(request)) {
@@ -119,6 +63,12 @@ export const authMiddleware: MiddlewareFunction<Response> = async (
 
   const lookup: SessionLookup = { request, isClosed: false };
   context.set(lookupContext, lookup);
+  // Request uppercases GET, HEAD and OPTIONS, so any spelling of them matches.
+  if (!safeMethods.has(request.method)) {
+    const refusal = await checkDefaultLimit(context, pattern);
+    if (refusal) return refusal;
+  }
+
   const silentRedirect = await getSilentRedirect(request);
   if (silentRedirect) return silentRedirect;
 

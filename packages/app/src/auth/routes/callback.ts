@@ -11,11 +11,21 @@ import {
   renderNotFound,
   renderSignInError,
 } from "../flow.server.ts";
-import { checkAuthMiddleware } from "../middleware.server.ts";
+import { checkLimit } from "../../rate-limit/limiter.server.ts";
+import { checkAuthMiddleware } from "../lookup.server.ts";
 import { getAuthConfig } from "../providers.server.ts";
 import { signIn } from "../sessions.server.ts";
-import { handleSilentCallback, serializeLastLogin } from "../silent.server.ts";
+import {
+  handleSilentCallback,
+  isSilentCallback,
+  serializeLastLogin,
+} from "../silent.server.ts";
 import { findOrCreateUser } from "../users.server.ts";
+
+// Silent callbacks count apart: they must not use up the budget of clicks.
+const getBudgetName = (url: URL) => {
+  return isSilentCallback(url) ? "auth-oidc-silent" : "auth-oidc-callback";
+};
 
 export const loader = async ({
   request,
@@ -28,8 +38,13 @@ export const loader = async ({
 
   const { name } = provider;
   const url = new URL(request.url);
-  const silentResponse = await handleSilentCallback(request, provider, url);
-  if (silentResponse) return silentResponse;
+  // Counted before the silent path: a forged state cookie makes it call the
+  // provider.
+  const refusal = await checkLimit(context, getBudgetName(url));
+  const isRefused = refusal !== null;
+  const silent = await handleSilentCallback(request, provider, url, isRefused);
+  if (silent) return silent;
+  if (refusal) return refusal;
 
   const cookieName = getStateCookieName(name);
   const state = readLoginState(request, cookieName);

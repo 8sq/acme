@@ -1,87 +1,15 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { request } from "node:http";
-import { type AddressInfo, createServer } from "node:net";
-import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  createFixture,
+  findFreePort,
+  post,
+  waitUntilListening,
+} from "../testing/fixture-server.ts";
 
-const fixturePath = path.join(import.meta.dirname, "../fixtures/page-forms");
-const binPath = path.join(import.meta.dirname, "../node_modules/.bin");
+const { buildApp, start, startServer } = createFixture("page-forms");
 const publicOrigin = "https://ygoma.test";
-
-const start = (command: string[], env: object = {}) => {
-  const [name = "", ...args] = command;
-  const inherited = { ...process.env, PUBLIC_ORIGIN: undefined };
-  const child = spawn(path.join(binPath, name), args, {
-    cwd: fixturePath,
-    env: { ...inherited, NODE_ENV: "production", ...env },
-  });
-  let output = "";
-  const append = (chunk: Buffer) => {
-    output += chunk.toString();
-  };
-  child.stdout.on("data", append);
-  child.stderr.on("data", append);
-  return { child, getOutput: () => output };
-};
-
-const buildApp = async () => {
-  const { child, getOutput } = start(["react-router", "build"]);
-  await once(child, "close");
-  if (child.exitCode !== 0) throw new Error(getOutput());
-};
-
-const findFreePort = async () => {
-  const server = createServer().listen(0);
-  await once(server, "listening");
-  const { port } = server.address() as AddressInfo;
-  server.close();
-  await once(server, "close");
-  return port;
-};
-
-const startServer = async (env: object) => {
-  const port = await findFreePort();
-  const command = ["react-router-serve", "build/server/index.js"];
-  const server = start(command, { ...env, PORT: String(port) });
-  return { ...server, port };
-};
-
-const waitUntilListening = async ({
-  child,
-  getOutput,
-}: ReturnType<typeof start>) => {
-  while (!/http:\/\/(?:localhost|127\.0\.0\.1):/u.test(getOutput())) {
-    if (child.exitCode !== null) throw new Error(getOutput());
-    // oxlint-disable-next-line no-await-in-loop
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20);
-    });
-  }
-};
-
-// fetch() ignores a Host header.
-const post = async (
-  port: number,
-  url: string,
-  headers: Record<string, string>,
-) => {
-  const type = "application/x-www-form-urlencoded";
-  const posting = request({
-    port,
-    path: url,
-    method: "POST",
-    headers: { Host: "ygoma.test", "Content-Type": type, ...headers },
-  });
-  posting.end("name=Yugi");
-  const { promise, resolve, reject } = Promise.withResolvers<number>();
-  posting.on("error", reject);
-  posting.on("response", (response) => {
-    response.resume();
-    resolve(response.statusCode ?? 0);
-  });
-  return promise;
-};
 
 const paths = [
   "/page",
@@ -93,7 +21,10 @@ const paths = [
 ];
 
 const postToEach = async (port: number, headers: Record<string, string>) => {
-  const posts = paths.map((url) => post(port, url, headers));
+  const posts = paths.map(async (url) => {
+    const { status } = await post(port, url, headers);
+    return status;
+  });
   return Promise.all(posts);
 };
 

@@ -13,7 +13,7 @@ import {
   renderTooLarge,
   serializeLoginState,
 } from "../flow.server.ts";
-import { checkAuthMiddleware } from "../middleware.server.ts";
+import { checkAuthMiddleware } from "../lookup.server.ts";
 import { getAuthConfig } from "../providers.server.ts";
 
 export const action = async ({

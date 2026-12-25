@@ -3,12 +3,23 @@ import type {
   LoaderFunctionArgs,
   RouterContextProvider,
 } from "react-router";
+import {
+  checkLimit,
+  renderUnavailable,
+} from "../../rate-limit/limiter.server.ts";
 import { breachedError, isBreached } from "../breaches.server.ts";
-import { redirectTo, renderNotFound, renderTooLarge } from "../flow.server.ts";
-import { getUser } from "../middleware.server.ts";
+import { serializeDeviceCookie } from "../devices.server.ts";
+import {
+  clearCookie,
+  redirectTo,
+  renderNotFound,
+  renderTooLarge,
+} from "../flow.server.ts";
+import { lookUpSession } from "../lookup.server.ts";
 import {
   changePassword,
   findUserPasswordAccount,
+  getNextGeneration,
 } from "../password-accounts.server.ts";
 import { hashPassword, verifyPassword } from "../password-hash.server.ts";
 import {
@@ -18,7 +29,6 @@ import {
   renderForm,
 } from "../password-pages.server.ts";
 import { checkNewPassword } from "../password-rules.server.ts";
-import { serializeCookie } from "../sessions.server.ts";
 
 const path = "/auth/password";
 
@@ -49,35 +59,50 @@ const render = (errors: string[] = []) => {
   return renderForm({ title, fields, button, errors, status });
 };
 
-// Never for OIDC users: a password would become a second way into them.
-const findSignedInAccount = async (
+// Null without a session, false when the lookup failed.
+const findPasswordSession = async (
   request: Request,
   context: Readonly<RouterContextProvider>,
 ) => {
   const config = findPasswordConfig(request, context, path);
-  const user = config && (await getUser(context));
-  const account = user ? await findUserPasswordAccount(user.id) : null;
-  return config && account ? { config, account } : null;
+  if (!config) return null;
+
+  const session = await lookUpSession(context);
+  if (!session) return session;
+
+  return { config, sessionId: session.id, userId: session.user.id };
 };
 
+// Never for OIDC users: a password would become a second way into them.
 export const loader = async ({ request, context }: LoaderFunctionArgs) => {
-  return (await findSignedInAccount(request, context))
-    ? render()
-    : renderNotFound();
+  const found = await findPasswordSession(request, context);
+  if (found === false) return renderUnavailable();
+
+  const account = found && (await findUserPasswordAccount(found.userId));
+  return account ? render() : renderNotFound();
 };
 
-export const action = async ({ request, context }: ActionFunctionArgs) => {
-  const found = await findSignedInAccount(request, context);
-  if (!found) return renderNotFound();
+const readChange = (request: Request) => {
+  return readFields(request, ["current", "password", "confirmation"]);
+};
 
-  const fields = await readFields(request, [
-    "current",
-    "password",
-    "confirmation",
-  ]);
+// Counted per session: a stolen one must not use up its owner's attempts.
+// Safe while no session starts for a password account without its password.
+export const action = async ({ request, context }: ActionFunctionArgs) => {
+  const found = await findPasswordSession(request, context);
+  if (found === false) return renderUnavailable();
+  if (!found) return (await checkLimit(context, "default")) ?? renderNotFound();
+
+  const { config, sessionId, userId } = found;
+  const refusal = await checkLimit(context, "auth-password-change", sessionId);
+  if (refusal) return refusal;
+
+  const account = await findUserPasswordAccount(userId);
+  if (!account) return renderNotFound();
+
+  const fields = await readChange(request);
   if (fields === null) return renderTooLarge();
 
-  const { config, account } = found;
   const { current, password, confirmation } = fields;
   const identifiers = [account.username, account.email];
   const passwordError = checkNewPassword(password, confirmation, identifiers);
@@ -102,9 +127,10 @@ export const action = async ({ request, context }: ActionFunctionArgs) => {
   const cookie = await changePassword(request, account, hash);
   // Another change won and ended this session too.
   if (cookie === null) {
-    const clearSession = serializeCookie("session", "", 0);
-    return redirectTo("/auth/sign-in", [clearSession]);
+    return redirectTo("/auth/sign-in", [clearCookie("session")]);
   }
 
-  return redirectTo("/", [cookie]);
+  const generation = getNextGeneration(account);
+  const device = serializeDeviceCookie(config, account.userId, generation);
+  return redirectTo("/", [cookie, device]);
 };

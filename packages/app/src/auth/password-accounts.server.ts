@@ -11,6 +11,13 @@ export interface PasswordAccount {
   generation: number;
 }
 
+// A new account's generation; each password change adds one.
+export const firstGeneration = 1;
+
+export const getNextGeneration = ({ generation }: { generation: number }) => {
+  return generation + 1;
+};
+
 export type TakenField = "username" | "email";
 
 type Creation =
@@ -66,7 +73,7 @@ const createInserts = (
   const insertAccount = sql<{ user_id: string }>`
     insert into password_accounts
       (user_id, username, email, password_hash, generation, updated_at)
-    select ${id}, ${name}, ${mail}, ${hash}, cast(1 as integer), ${now}
+    select ${id}, ${name}, ${mail}, ${hash}, cast(${sql.lit(firstGeneration)} as integer), ${now}
     where ${isFree} returning user_id`;
   return [
     insertUser.compile(db),
@@ -207,15 +214,16 @@ export const signInWithPassword = async (
 // The `Set-Cookie` value, or null when the password changed meanwhile.
 export const changePassword = async (
   request: Request,
-  { userId, generation }: PasswordAccount,
+  account: PasswordAccount,
   newHash: string,
 ) => {
+  const { userId, generation } = account;
   const db = getAuthDb();
   const update = db
     .updateTable("password_accounts")
     .set({
       password_hash: newHash,
-      generation: generation + 1,
+      generation: getNextGeneration(account),
       updated_at: new Date().toISOString(),
     })
     .where("user_id", "=", userId)

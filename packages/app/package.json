@@ -16,6 +16,10 @@
     "#runtime/password": {
       "workerd": "@acme/workerd/password",
       "default": "@acme/node/password"
+    },
+    "#runtime/rate-limit": {
+      "workerd": "@acme/workerd/rate-limit",
+      "default": "@acme/node/rate-limit"
     }
   },
   "exports": {
@@ -24,7 +28,9 @@
     "./auth": "./src/auth/index.server.ts",
     "./auth/migrations": "./src/auth/migrations.server.ts",
     "./db": "./src/db/index.server.ts",
-    "./migrate": "./src/db/migrate.server.ts"
+    "./migrate": "./src/db/migrate.server.ts",
+    "./rate-limit": "./src/rate-limit/index.server.ts",
+    "./testing/rate-limits": "./testing/rate-limits.ts"
   },
   "dependencies": {
     "@acme/node": "workspace:*",

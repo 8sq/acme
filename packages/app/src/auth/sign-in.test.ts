@@ -400,12 +400,14 @@ describe("the provider's metadata", () => {
       return issuer.handle(request);
     });
     const browser = createBrowser();
+    // A post's session lookup, for the default rate limit, makes it private.
+    const startError = { ...signInError, cacheControl: "private, no-store" };
     expect(await readErrorPage(await browser.post("/auth/oidc/start"))).toEqual(
-      signInError,
+      startError,
     );
     isDown = false;
     expect(await readErrorPage(await browser.post("/auth/oidc/start"))).toEqual(
-      signInError,
+      startError,
     );
     vi.setSystemTime(new Date("2026-01-01T00:00:10.000Z"));
 
@@ -878,5 +880,165 @@ describe("the silent sign-in check", () => {
   it("skips a provider no longer configured", async () => {
     setEnv({});
     expect(await check("/players", navigation)).toBeNull();
+  });
+});
+
+const countSilentStates = (browser: Browser) => {
+  return [...browser.jar.keys()].filter((name) => {
+    return name.startsWith("auth-oidc.");
+  }).length;
+};
+
+const sendEach = async (browser: Browser, path: string, count: number) => {
+  for (let index = 0; index < count; index += 1) {
+    // oxlint-disable-next-line no-await-in-loop -- counted in order
+    await browser.send(path);
+  }
+};
+
+describe("the OIDC rate limits", () => {
+  beforeEach(setUp);
+  afterEach(restore);
+
+  it("leave starts to the default cap", async () => {
+    const browser = createBrowser();
+    for (let index = 0; index < 60; index += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- counted in order
+      await startSignIn(browser);
+    }
+    const refused = await browser.post("/auth/oidc/start");
+
+    const elsewhere = createBrowser(undefined, "198.51.100.8");
+
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get("Retry-After")).toBe("60");
+    expect(await startSignIn(elsewhere)).not.toBe("");
+  });
+
+  it("refuse a 31st callback, keeping its sign-in for later", async () => {
+    const browser = createBrowser();
+    const authorizationUrl = await startSignIn(browser);
+    await sendEach(browser, "/auth/oidc/callback?state=junk", 30);
+    const callback = issuer.authorize(authorizationUrl, ada);
+    const refused = await browser.send(callback);
+
+    expect(refused.status).toBe(429);
+    expect(refused.headers.getSetCookie()).toEqual([]);
+    expect(browser.jar.has("auth-oidc")).toBe(true);
+  });
+
+  it("let a click through once silent callbacks used up theirs", async () => {
+    const browser = createBrowser();
+    const authorizationUrl = await startSignIn(browser);
+    await sendEach(browser, "/auth/oidc/callback?state=s.junk", 31);
+    await browser.send(issuer.authorize(authorizationUrl, ada));
+
+    expect(await browser.getSignedInUser()).toMatchObject({ name: "Ada" });
+  });
+
+  it("let a silent callback through once clicks used up theirs", async () => {
+    const browser = await createReturningBrowser();
+    const redirect = await navigate(browser, "/me");
+    await sendEach(browser, "/auth/oidc/callback?state=junk", 31);
+    await browser.send(issuer.authorize(getLocation(redirect), ada));
+
+    expect(await browser.getSignedInUser()).toMatchObject({ name: "Ada" });
+  });
+
+  it.each([
+    ["state=junk&state=s.junk", 429],
+    ["state=S.junk", 429],
+    ["state=", 429],
+    ["", 429],
+    ["state=s.junk&state=junk", 400],
+    ["state=s%2Ejunk", 400],
+  ])("count ?%s as a click only when it is one", async (query, status) => {
+    const browser = createBrowser();
+    await sendEach(browser, `/auth/oidc/callback?${query}`, 30);
+    const click = await browser.send("/auth/oidc/callback?state=junk");
+
+    expect(click.status).toBe(status);
+  });
+
+  it("never finish a click sent as a silent callback", async () => {
+    const browser = createBrowser();
+    const authorizationUrl = await startSignIn(browser);
+    const callback = new URL(issuer.authorize(authorizationUrl, ada));
+    const state = callback.searchParams.get("state") ?? "";
+    callback.searchParams.set("state", `s.${state}`);
+    const handle = vi.fn(issuer.handle);
+    stubIssuer(handle);
+    const response = await browser.send(callback.href);
+
+    expect(state).not.toBe("");
+    expect(response.status).toBe(303);
+    expect(getLocation(response)).toBe("/");
+    expect(handle).not.toHaveBeenCalled();
+    expect(browser.jar.has("session")).toBe(false);
+    expect(browser.jar.has("auth-oidc")).toBe(true);
+  });
+
+  it("open the page of a refused silent callback, asking nobody", async () => {
+    const browser = await createReturningBrowser();
+    const redirect = await navigate(browser, "/me");
+    const callback = issuer.authorize(getLocation(redirect), ada);
+    await sendEach(browser, "/auth/oidc/callback?state=s.junk", 30);
+    const handle = vi.fn(issuer.handle);
+    stubIssuer(handle);
+    const isPending = countSilentStates(browser) === 1;
+    const refused = await browser.send(callback);
+
+    expect(isPending).toBe(true);
+    expect(refused.status).toBe(303);
+    expect(getLocation(refused)).toBe("/me");
+    expect(handle).not.toHaveBeenCalled();
+    expect(browser.jar.has("auth_last")).toBe(true);
+    expect(browser.jar.has("session")).toBe(false);
+    expect(countSilentStates(browser)).toBe(0);
+  });
+});
+
+// The 503 path is the same on Node; only workerd's binding can be broken.
+describe.runIf(runtime.name === "workerd")("a broken callback limit", () => {
+  const clickBinding = "RATE_LIMIT_AUTH_OIDC_CALLBACK";
+  const silentBinding = "RATE_LIMIT_AUTH_OIDC_SILENT";
+  const originals = {
+    [clickBinding]: runtimeEnv[clickBinding],
+    [silentBinding]: runtimeEnv[silentBinding],
+  };
+  const breakLimit = (binding: string) => {
+    runtimeEnv[binding] = { limit: () => Promise.reject(new Error("down")) };
+  };
+
+  beforeEach(setUp);
+  afterEach(() => {
+    Object.assign(runtimeEnv, originals);
+    restore();
+  });
+
+  it("answers a click callback with 503, keeping its sign-in", async () => {
+    const browser = createBrowser();
+    const authorizationUrl = await startSignIn(browser);
+    breakLimit(clickBinding);
+    const response = await browser.send(
+      issuer.authorize(authorizationUrl, ada),
+    );
+
+    expect(response.status).toBe(503);
+    expect(browser.jar.has("auth-oidc")).toBe(true);
+    expect(browser.jar.has("session")).toBe(false);
+  });
+
+  it("opens the page of a silent callback, keeping auth_last", async () => {
+    const browser = await createReturningBrowser();
+    const redirect = await navigate(browser, "/me");
+    const callback = issuer.authorize(getLocation(redirect), ada);
+    breakLimit(silentBinding);
+    const response = await browser.send(callback);
+
+    expect(response.status).toBe(303);
+    expect(getLocation(response)).toBe("/me");
+    expect(browser.jar.has("auth_last")).toBe(true);
+    expect(countSilentStates(browser)).toBe(0);
   });
 });
