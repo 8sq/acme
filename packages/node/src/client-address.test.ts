@@ -118,7 +118,7 @@ describe("resolveClientAddress", () => {
     expect(resolve("10.0.0.2", "10.0.0.5, 10.0.0.1")).toBe("10.0.0.2");
   });
 
-  it("counts a trusted peer without a usable header as unknown, logged once", () => {
+  it("counts a trusted peer without a usable header as unknown", () => {
     const results = [
       resolve("10.0.0.2", null),
       resolve("10.0.0.2", ""),
@@ -129,9 +129,26 @@ describe("resolveClientAddress", () => {
     ];
 
     expect(results).toEqual(Array.from({ length: 6 }, () => "unknown"));
-    expect(warn).toHaveBeenCalledOnce();
-    expect(warn).toHaveBeenCalledWith(
-      'rate limits count requests from a trusted proxy without X-Forwarded-For as one client, "unknown"',
+  });
+
+  it("logs each cause of an unknown client once", () => {
+    for (let round = 0; round < 2; round += 1) {
+      resolve("", null);
+      resolve("10.0.0.2", null);
+      resolve("10.0.0.2", "junk");
+      resolve("junk", null);
+    }
+
+    const causes = [
+      "requests whose connection already closed",
+      "requests from a trusted proxy without X-Forwarded-For",
+      "X-Forwarded-For hops that are not addresses",
+      "peers that are not addresses",
+    ];
+    expect(warn.mock.calls).toEqual(
+      causes.map((cause) => [
+        `rate limits count ${cause} as one client, "unknown"`,
+      ]),
     );
   });
 

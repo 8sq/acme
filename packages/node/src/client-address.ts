@@ -72,13 +72,13 @@ for (const [network, prefix] of [
   privateRanges.addSubnet(network, prefix, "ipv6");
 }
 
-let hasLoggedUnknown = false;
+const loggedCauses = new Set<string>();
 let hasWarnedForwarded = false;
 
-const countAsUnknown = (what: string) => {
-  if (!hasLoggedUnknown) {
-    hasLoggedUnknown = true;
-    console.warn(`rate limits count ${what} as one client, "unknown"`);
+const countAsUnknown = (cause: string) => {
+  if (!loggedCauses.has(cause)) {
+    loggedCauses.add(cause);
+    console.warn(`rate limits count ${cause} as one client, "unknown"`);
   }
   return "unknown";
 };

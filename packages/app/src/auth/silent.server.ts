@@ -191,6 +191,10 @@ const finishSilentSignIn = async (
   return signInSilently(login, request, lastLogin);
 };
 
+export const isSilentCallback = (url: URL) => {
+  return url.searchParams.get("state")?.startsWith(silentPrefix) ?? false;
+};
+
 /**
  * The response to a silent attempt's callback, or null for a click's.
  *
@@ -202,9 +206,9 @@ export const handleSilentCallback = async (
   url: URL,
   isRefused: boolean,
 ) => {
-  const state = url.searchParams.get("state") ?? "";
-  if (!state.startsWith(silentPrefix)) return null;
+  if (!isSilentCallback(url)) return null;
 
+  const state = url.searchParams.get("state") ?? "";
   const token = state.slice(silentPrefix.length);
   if (!tokenPattern.test(token)) return redirectTo("/", []);
 

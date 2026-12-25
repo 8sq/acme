@@ -68,6 +68,7 @@ export const builtInBudgets: Record<string, RateLimitBudget> = {
   "auth-password-change": { limit: 5, period: 60 },
   "auth-oidc-start": { limit: 30, period: 60 },
   "auth-oidc-callback": { limit: 30, period: 60 },
+  "auth-oidc-silent": { limit: 30, period: 60 },
   default: { anonymous: userRule, user: userRule },
 };
 
