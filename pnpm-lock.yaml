@@ -220,8 +220,8 @@ catalogs:
       specifier: 5.2.6
       version: 5.2.6
     kysely:
-      specifier: 0.29.9
-      version: 0.29.9
+      specifier: 0.29.10
+      version: 0.29.10
     kysely-cloudflare:
       specifier: 0.2.0
       version: 0.2.0
@@ -350,7 +350,7 @@ importers:
         version: 5.2.6
       kysely:
         specifier: 'catalog:'
-        version: 0.29.9
+        version: 0.29.10
       openid-client:
         specifier: 'catalog:'
         version: 6.9.1
@@ -405,7 +405,7 @@ importers:
         version: link:../shared
       kysely:
         specifier: 'catalog:'
-        version: 0.29.9
+        version: 0.29.10
     devDependencies:
       '@acme/tsconfig':
         specifier: workspace:*
@@ -508,10 +508,10 @@ importers:
         version: link:../shared
       kysely:
         specifier: 'catalog:'
-        version: 0.29.9
+        version: 0.29.10
       kysely-cloudflare:
         specifier: 'catalog:'
-        version: 0.2.0(kysely@0.29.9)
+        version: 0.2.0(kysely@0.29.10)
       react-router:
         specifier: 'catalog:'
         version: 8.5.4(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -2048,8 +2048,8 @@ packages:
     peerDependencies:
       kysely: ^0.29.0
 
-  kysely@0.29.9:
-    resolution: {integrity: sha512-K48ErswC3MlIcBqR0pYIIEl+n9rIgwxgzaM1FxKHMXn7egxr1NHj7bCeF98mXl9A3/QoL5I7mo5S/mLXgeDgGA==}
+  kysely@0.29.10:
+    resolution: {integrity: sha512-iA90P/U8gpUd2LNn3rm4Y+aZnOdBkN+AWzHHgBPe8tVNC3BtOvmMY1uYngwFSK/bZ71a9b6EXY8hoEwAt2rgNA==}
     engines: {node: '>=22.0.0'}
 
   lightningcss-android-arm64@1.33.0:
@@ -3900,11 +3900,11 @@ snapshots:
 
   kleur@4.1.5: {}
 
-  kysely-cloudflare@0.2.0(kysely@0.29.9):
+  kysely-cloudflare@0.2.0(kysely@0.29.10):
     dependencies:
-      kysely: 0.29.9
+      kysely: 0.29.10
 
-  kysely@0.29.9: {}
+  kysely@0.29.10: {}
 
   lightningcss-android-arm64@1.33.0:
     optional: true
