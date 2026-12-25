@@ -142,8 +142,12 @@ export const checkLimit = async (
   }
 };
 
+// These routes count posts themselves: a stolen session could use up its
+// owner's default cap, and keep the owner from signing out.
+const selfCountedPatterns = ["/auth/sign-out", "/auth/password"];
+const appPatterns = getBudget("default").skip ?? [];
 const skippedPatterns = new Set(
-  (getBudget("default").skip ?? []).map((pattern) => {
+  [...selfCountedPatterns, ...appPatterns].map((pattern) => {
     return normalizeRoutePattern(pattern);
   }),
 );

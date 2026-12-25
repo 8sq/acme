@@ -12,7 +12,7 @@ import {
   renderNotFound,
   renderTooLarge,
 } from "../flow.server.ts";
-import { getUser } from "../lookup.server.ts";
+import { getSession } from "../lookup.server.ts";
 import {
   changePassword,
   findUserPasswordAccount,
@@ -56,31 +56,35 @@ const render = (errors: string[] = []) => {
   return renderForm({ title, fields, button, errors, status });
 };
 
-const findSignedInUser = async (
+const findPasswordSession = async (
   request: Request,
   context: Readonly<RouterContextProvider>,
 ) => {
   const config = findPasswordConfig(request, context, path);
-  const user = config && (await getUser(context));
-  return config && user ? { config, user } : null;
+  const session = config && (await getSession(context));
+  if (!config || !session) return null;
+
+  return { config, sessionId: session.id, userId: session.user.id };
 };
 
 // Never for OIDC users: a password would become a second way into them.
 export const loader = async ({ request, context }: LoaderFunctionArgs) => {
-  const signedIn = await findSignedInUser(request, context);
-  const account = signedIn && (await findUserPasswordAccount(signedIn.user.id));
+  const found = await findPasswordSession(request, context);
+  const account = found && (await findUserPasswordAccount(found.userId));
   return account ? render() : renderNotFound();
 };
 
+// Counted per session: a stolen one must not use up its owner's attempts.
+// Safe while no session starts for a password account without its password.
 export const action = async ({ request, context }: ActionFunctionArgs) => {
-  const signedIn = await findSignedInUser(request, context);
-  if (!signedIn) return renderNotFound();
+  const found = await findPasswordSession(request, context);
+  if (!found) return (await checkLimit(context, "default")) ?? renderNotFound();
 
-  const { config, user } = signedIn;
-  const refusal = await checkLimit(context, "auth-password-change", user.id);
+  const { config, sessionId, userId } = found;
+  const refusal = await checkLimit(context, "auth-password-change", sessionId);
   if (refusal) return refusal;
 
-  const account = await findUserPasswordAccount(user.id);
+  const account = await findUserPasswordAccount(userId);
   if (!account) return renderNotFound();
 
   const fields = await readFields(request, [
@@ -114,8 +118,7 @@ export const action = async ({ request, context }: ActionFunctionArgs) => {
   const cookie = await changePassword(request, account, hash);
   // Another change won and ended this session too.
   if (cookie === null) {
-    const clearSession = clearCookie("session");
-    return redirectTo("/auth/sign-in", [clearSession]);
+    return redirectTo("/auth/sign-in", [clearCookie("session")]);
   }
 
   const generation = getNextGeneration(account);

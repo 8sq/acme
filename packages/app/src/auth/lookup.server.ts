@@ -37,6 +37,18 @@ export const getRequest = (
   return getLookup(context, caller).request;
 };
 
+export const getSession = async (context: Readonly<RouterContextProvider>) => {
+  const lookup = getLookup(context, "getUser()");
+  if (lookup.session === undefined && lookup.isClosed) {
+    const message =
+      "the first getUser() came after the loaders and actions returned";
+    throw new Error(message);
+  }
+
+  lookup.session ??= findSession(lookup.request);
+  return lookup.session;
+};
+
 /**
  * The signed-in user, or null. Queries once per request, on the first call.
  *
@@ -46,14 +58,6 @@ export const getRequest = (
 export const getUser = async (
   context: Readonly<RouterContextProvider>,
 ): Promise<User | null> => {
-  const lookup = getLookup(context, "getUser()");
-  if (lookup.session === undefined && lookup.isClosed) {
-    const message =
-      "the first getUser() came after the loaders and actions returned";
-    throw new Error(message);
-  }
-
-  lookup.session ??= findSession(lookup.request);
-  const session = await lookup.session;
+  const session = await getSession(context);
   return session?.user ?? null;
 };

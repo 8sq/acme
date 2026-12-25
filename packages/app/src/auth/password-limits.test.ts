@@ -306,6 +306,22 @@ describe("the sign-in limits", () => {
   });
 });
 
+const wrongChange = { current: "wrong", password: "x", confirmation: "y" };
+
+const postEach = async (
+  browser: Browser,
+  path: string,
+  count: number,
+  form: Record<string, string> = {},
+) => {
+  const statuses: number[] = [];
+  for (let index = 0; index < count; index += 1) {
+    // oxlint-disable-next-line no-await-in-loop -- counted in order
+    statuses.push((await browser.post(path, form)).status);
+  }
+  return statuses;
+};
+
 describe("the other password limits", () => {
   beforeEach(setUp);
   afterEach(restore);
@@ -324,16 +340,85 @@ describe("the other password limits", () => {
     expect(statuses[10]).toBe(429);
   });
 
-  it("refuse a sixth password change by one user", async () => {
+  it("refuse a sixth password change from one session, not another", async () => {
     const owner = await createOwner();
+    const other = createBrowser(undefined, "192.0.2.4");
     await signIn(owner, "ada");
-    const form = { current: "wrong guess", password: "x", confirmation: "y" };
-    const statuses: number[] = [];
-    for (let index = 0; index < 6; index += 1) {
-      // oxlint-disable-next-line no-await-in-loop -- counted in order
-      statuses.push((await owner.post("/auth/password", form)).status);
-    }
+    await signIn(other, "ada");
+    const statuses = await postEach(owner, "/auth/password", 6, wrongChange);
+    const elsewhere = await other.post("/auth/password", wrongChange);
 
     expect(statuses).toEqual([400, 400, 400, 400, 400, 429]);
+    expect(elsewhere.status).toBe(400);
+  });
+
+  it("let an owner sign out and change it while a stolen session floods", async () => {
+    const owner = await createOwner();
+    await signIn(owner, "ada");
+    const thief = createStranger();
+    thief.jar.set("session", owner.jar.get("session") ?? "");
+    await postEach(thief, "/auth/password", 6, wrongChange);
+    const flood = await postEach(thief, "/auth/oidc/start", 61);
+    const blocked = await owner.post("/auth/password", wrongChange);
+    const signedOut = await owner.post("/auth/sign-out");
+    const signedIn = await signIn(owner, "ada");
+    const newPassword = "another long password";
+    const changed = await owner.post("/auth/password", {
+      current: password,
+      password: newPassword,
+      confirmation: newPassword,
+    });
+    const ended = await thief.post("/auth/password", wrongChange);
+
+    expect(flood.at(-1)).toBe(429);
+    expect(blocked.status).toBe(429);
+    expect(signedOut.status).toBe(303);
+    expect(signedIn.status).toBe(303);
+    expect(changed.status).toBe(303);
+    expect(ended.status).toBe(404);
+  });
+
+  it("never refuse to end a session, whatever its address sent", async () => {
+    const owner = await createOwner();
+    await signIn(owner, "ada");
+    const neighbor = createBrowser(undefined, "192.0.2.1");
+    const flood = await postEach(neighbor, "/auth/sign-out", 61);
+    neighbor.jar.set("session", owner.jar.get("session") ?? "");
+    const signedOut = await owner.post("/auth/sign-out");
+    const copied = await neighbor.post("/auth/password", wrongChange);
+
+    expect(flood.at(-1)).toBe(429);
+    expect(signedOut.status).toBe(303);
+    expect(copied.status).toBe(404);
+  });
+
+  it.each([
+    ["no session", null],
+    ["a made-up session", "A".repeat(43)],
+  ])("cap password changes with %s by address", async (_name, session) => {
+    const browser = createStranger();
+    if (session !== null) browser.jar.set("session", session);
+    const statuses = await postEach(browser, "/auth/password", 61, wrongChange);
+
+    expect(statuses.slice(0, 60).every((status) => status === 404)).toBe(true);
+    expect(statuses[60]).toBe(429);
+  });
+
+  it("count changes by a user without a password account", async () => {
+    const owner = await createOwner();
+    await signIn(owner, "ada");
+    await getAuthDb().deleteFrom("password_accounts").execute();
+    const statuses = await postEach(owner, "/auth/password", 6, wrongChange);
+
+    expect(statuses).toEqual([404, 404, 404, 404, 404, 429]);
+  });
+
+  it("refuse a 61st sign-out without a session from one address", async () => {
+    const browser = createStranger();
+    const statuses = await postEach(browser, "/auth/sign-out", 61);
+
+    expect(statuses.slice(0, 60).every((status) => status === 303)).toBe(true);
+    expect(statuses[60]).toBe(429);
+    expect((await createStranger().post("/auth/sign-out")).status).toBe(303);
   });
 });

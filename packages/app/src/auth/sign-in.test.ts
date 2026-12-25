@@ -900,9 +900,9 @@ describe("the OIDC rate limits", () => {
   beforeEach(setUp);
   afterEach(restore);
 
-  it("refuse a 31st start from one address", async () => {
+  it("leave starts to the default cap", async () => {
     const browser = createBrowser();
-    for (let index = 0; index < 30; index += 1) {
+    for (let index = 0; index < 60; index += 1) {
       // oxlint-disable-next-line no-await-in-loop -- counted in order
       await startSignIn(browser);
     }
