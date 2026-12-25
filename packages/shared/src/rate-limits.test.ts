@@ -198,6 +198,62 @@ describe("checkSkippedRoutes", () => {
     );
   });
 
+  it.each([
+    ["at sign-out", { mine: { path: "/auth/sign-out/" } }],
+    [
+      "nested at password",
+      { auth: { path: "auth" }, mine: { path: "password", parentId: "auth" } },
+    ],
+    [
+      "beside acme's own",
+      {
+        "acme/auth/password": { path: "auth/password" },
+        mine: { path: "auth/password" },
+      },
+    ],
+    [
+      "that is an index of acme's own",
+      {
+        "acme/auth/password": { path: "auth/password" },
+        mine: { parentId: "acme/auth/password" },
+      },
+    ],
+    [
+      "that is a layout",
+      {
+        mine: { path: "auth/password" },
+        child: { path: "more", parentId: "mine" },
+      },
+    ],
+  ])("throws for an app's route %s", (_name, appRoutes) => {
+    const budgets = resolveRateLimits();
+    expect(() => {
+      checkSkippedRoutes(budgets, appRoutes);
+    }).toThrow('route "mine" would have no rate limit');
+  });
+
+  it("throws when acme's own route is moved", () => {
+    const budgets = resolveRateLimits();
+    const moved = {
+      app: { path: "app" },
+      "acme/auth/sign-out": { path: "auth/sign-out", parentId: "app" },
+    };
+    expect(() => {
+      checkSkippedRoutes(budgets, moved);
+    }).toThrow('route "acme/auth/sign-out" must be at /auth/sign-out');
+  });
+
+  // The default cap compares patterns as written, so it counts all of these.
+  it.each(["auth/:action", "auth/password?", "Auth/Password", "auth/*"])(
+    "takes an app's route at %s",
+    (path) => {
+      const budgets = resolveRateLimits();
+      expect(() => {
+        checkSkippedRoutes(budgets, { mine: { path } });
+      }).not.toThrow();
+    },
+  );
+
   it("passes with nothing to skip", () => {
     const budgets = resolveRateLimits();
     expect(() => {

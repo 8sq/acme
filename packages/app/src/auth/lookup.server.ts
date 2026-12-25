@@ -37,7 +37,7 @@ export const getRequest = (
   return getLookup(context, caller).request;
 };
 
-export const getSession = async (context: Readonly<RouterContextProvider>) => {
+const startLookup = (context: Readonly<RouterContextProvider>) => {
   const lookup = getLookup(context, "getUser()");
   if (lookup.session === undefined && lookup.isClosed) {
     const message =
@@ -45,8 +45,23 @@ export const getSession = async (context: Readonly<RouterContextProvider>) => {
     throw new Error(message);
   }
 
-  lookup.session ??= findSession(lookup.request);
-  return lookup.session;
+  const session = lookup.session ?? findSession(lookup.request);
+  lookup.session = session;
+  return { session };
+};
+
+// False when the lookup failed, which it logs: answer 503, never guess.
+export const lookUpSession = async (
+  context: Readonly<RouterContextProvider>,
+) => {
+  // Outside the `try`: startLookup only throws for a mistake in the caller.
+  const { session } = startLookup(context);
+  try {
+    return await session;
+  } catch (error) {
+    console.error("the session lookup failed", error);
+    return false;
+  }
 };
 
 /**
@@ -58,6 +73,6 @@ export const getSession = async (context: Readonly<RouterContextProvider>) => {
 export const getUser = async (
   context: Readonly<RouterContextProvider>,
 ): Promise<User | null> => {
-  const session = await getSession(context);
+  const session = await startLookup(context).session;
   return session?.user ?? null;
 };

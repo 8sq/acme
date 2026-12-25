@@ -479,7 +479,7 @@ describe("the default rate limit", () => {
     expect(response.status).toBe(503);
     expect(action).not.toHaveBeenCalled();
     expect(error).toHaveBeenCalledWith(
-      'rate limit "default" could not look the user up',
+      "the session lookup failed",
       expect.any(Error),
     );
   });

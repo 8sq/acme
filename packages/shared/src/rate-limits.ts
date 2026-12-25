@@ -245,16 +245,43 @@ const getRoutePattern = (routes: Record<string, RouteEntry>, id: string) => {
 };
 
 /**
- * Throws when a `default.skip` entry matches no route.
+ * acme's routes, by id, that the default cap skips as they count themselves.
+ */
+export const selfCountedRoutes: Record<string, string> = {
+  "acme/auth/sign-out": "/auth/sign-out",
+  "acme/auth/password": "/auth/password",
+};
+
+const checkSelfCounted = (patterns: Map<string, string>) => {
+  for (const [ownId, pattern] of Object.entries(selfCountedRoutes)) {
+    const ownPattern = patterns.get(ownId) ?? normalizeRoutePattern(pattern);
+    if (ownPattern !== normalizeRoutePattern(pattern)) {
+      throw new Error(`route "${ownId}" must be at ${pattern}`);
+    }
+
+    for (const [id, routePattern] of patterns) {
+      if (id !== ownId && routePattern === normalizeRoutePattern(pattern)) {
+        const reason = `only acme's own route may use ${pattern}`;
+        throw new Error(`route "${id}" would have no rate limit: ${reason}`);
+      }
+    }
+  }
+};
+
+/**
+ * Throws when a `default.skip` entry matches no route, or when a route in
+ * `selfCountedRoutes` is moved or shares its path with another.
  */
 export const checkSkippedRoutes = (
   budgets: ResolvedRateLimits,
   routes: Record<string, RouteEntry | undefined>,
 ) => {
   const entries = routes as Record<string, RouteEntry>;
-  const patterns = new Set(
-    Object.keys(entries).map((id) => getRoutePattern(entries, id)),
+  const patternsById = new Map(
+    Object.keys(entries).map((id) => [id, getRoutePattern(entries, id)]),
   );
+  checkSelfCounted(patternsById);
+  const patterns = new Set(patternsById.values());
   const unmatched = (budgets.default?.skip ?? []).filter((pattern) => {
     return !patterns.has(normalizeRoutePattern(pattern));
   });

@@ -413,6 +413,23 @@ describe("the other password limits", () => {
     expect(statuses).toEqual([404, 404, 404, 404, 404, 429]);
   });
 
+  it("answer 503 when the session lookup fails, keeping the cookie", async () => {
+    const owner = await createOwner();
+    await signIn(owner, "ada");
+    const { schema } = getAuthDb();
+    await schema.alterTable("sessions").renameTo("lost").execute();
+    const responses = [
+      await owner.post("/auth/sign-out"),
+      await owner.post("/auth/password", wrongChange),
+      await owner.send("/auth/password"),
+    ];
+    await schema.alterTable("lost").renameTo("sessions").execute();
+
+    expect(responses.map(({ status }) => status)).toEqual([503, 503, 503]);
+    expect(owner.jar.has("session")).toBe(true);
+    expect((await owner.post("/auth/sign-out")).status).toBe(303);
+  });
+
   it("refuse a 61st sign-out without a session from one address", async () => {
     const browser = createStranger();
     const statuses = await postEach(browser, "/auth/sign-out", 61);

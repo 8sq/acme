@@ -1,5 +1,6 @@
 import type { ServerBuild } from "react-router";
 import { describe, expect, it } from "vitest";
+import { defineRoutes } from "../router/index.ts";
 import { createNodeFetch } from "./node-fetch.ts";
 
 const createBuild = (routes: Record<string, object>) => {
@@ -13,6 +14,15 @@ describe("createNodeFetch", () => {
       root: { id: "root", path: "" },
       hooks: { id: "hooks", path: "hooks/*", parentId: "root" },
     });
+
+    expect(() => createNodeFetch(build)).not.toThrow();
+  });
+
+  it("starts with acme's own routes", () => {
+    const hooks = { id: "hooks", path: "hooks/*", file: "hooks.ts" };
+    const routes: Record<string, object> = {};
+    for (const route of defineRoutes([hooks])) routes[route.id ?? ""] = route;
+    const build = createBuild(routes);
 
     expect(() => createNodeFetch(build)).not.toThrow();
   });

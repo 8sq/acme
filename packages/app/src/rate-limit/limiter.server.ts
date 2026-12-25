@@ -1,6 +1,7 @@
 import {
   checkSkippedRoutes,
   normalizeRoutePattern,
+  selfCountedRoutes,
   type Tier,
 } from "@acme/shared/rate-limits";
 import type { RouterContextProvider, ServerBuild } from "react-router";
@@ -11,7 +12,7 @@ import {
   hitRateLimit,
 } from "#runtime/rate-limit";
 import { escapeHtml, renderPage } from "../auth/flow.server.ts";
-import { getRequest, getUser } from "../auth/lookup.server.ts";
+import { getRequest, lookUpSession } from "../auth/lookup.server.ts";
 import { addHealthCheck } from "../server/health.ts";
 import { peerContext } from "./peer.server.ts";
 
@@ -83,7 +84,7 @@ const renderTooMany = (retryAfter: number) => {
   return response;
 };
 
-const renderUnavailable = () => {
+export const renderUnavailable = () => {
   const body = "<h1>Unavailable</h1><p>Try again in a moment.</p>";
   return renderPage("Unavailable", body, 503);
 };
@@ -92,16 +93,6 @@ const renderForbidden = (tier: Tier) => {
   const message = tier === "anonymous" ? "Sign in first." : "Sign out first.";
   const body = `<h1>Not allowed</h1><p>${message}</p>`;
   return renderPage("Not allowed", body, 403);
-};
-
-// False when the session lookup failed: never count a guessed tier.
-const findUser = async (context: Context, name: string) => {
-  try {
-    return await getUser(context);
-  } catch (error) {
-    console.error(`rate limit "${name}" could not look the user up`, error);
-    return false;
-  }
 };
 
 // Null to go on, else the response to send.
@@ -113,9 +104,10 @@ export const checkLimit = async (
 ): Promise<Response | null> => {
   const request = getRequest(context, "a rate limit");
   const { tiers } = getBudget(name);
-  const user = tiers.all ? null : await findUser(context, name);
-  if (user === false) return renderUnavailable();
+  const session = tiers.all ? null : await lookUpSession(context);
+  if (session === false) return renderUnavailable();
 
+  const user = session?.user;
   const tier: Tier = tiers.all ? "all" : user ? "user" : "anonymous";
   const rule = tiers[tier];
   if (!rule) return renderForbidden(tier);
@@ -144,7 +136,7 @@ export const checkLimit = async (
 
 // These routes count posts themselves: a stolen session could use up its
 // owner's default cap, and keep the owner from signing out.
-const selfCountedPatterns = ["/auth/sign-out", "/auth/password"];
+const selfCountedPatterns = Object.values(selfCountedRoutes);
 const appPatterns = getBudget("default").skip ?? [];
 const skippedPatterns = new Set(
   [...selfCountedPatterns, ...appPatterns].map((pattern) => {

@@ -3,7 +3,10 @@ import type {
   LoaderFunctionArgs,
   RouterContextProvider,
 } from "react-router";
-import { checkLimit } from "../../rate-limit/limiter.server.ts";
+import {
+  checkLimit,
+  renderUnavailable,
+} from "../../rate-limit/limiter.server.ts";
 import { breachedError, isBreached } from "../breaches.server.ts";
 import { serializeDeviceCookie } from "../devices.server.ts";
 import {
@@ -12,7 +15,7 @@ import {
   renderNotFound,
   renderTooLarge,
 } from "../flow.server.ts";
-import { getSession } from "../lookup.server.ts";
+import { lookUpSession } from "../lookup.server.ts";
 import {
   changePassword,
   findUserPasswordAccount,
@@ -56,13 +59,16 @@ const render = (errors: string[] = []) => {
   return renderForm({ title, fields, button, errors, status });
 };
 
+// Null without a session, false when the lookup failed.
 const findPasswordSession = async (
   request: Request,
   context: Readonly<RouterContextProvider>,
 ) => {
   const config = findPasswordConfig(request, context, path);
-  const session = config && (await getSession(context));
-  if (!config || !session) return null;
+  if (!config) return null;
+
+  const session = await lookUpSession(context);
+  if (!session) return session;
 
   return { config, sessionId: session.id, userId: session.user.id };
 };
@@ -70,14 +76,21 @@ const findPasswordSession = async (
 // Never for OIDC users: a password would become a second way into them.
 export const loader = async ({ request, context }: LoaderFunctionArgs) => {
   const found = await findPasswordSession(request, context);
+  if (found === false) return renderUnavailable();
+
   const account = found && (await findUserPasswordAccount(found.userId));
   return account ? render() : renderNotFound();
+};
+
+const readChange = (request: Request) => {
+  return readFields(request, ["current", "password", "confirmation"]);
 };
 
 // Counted per session: a stolen one must not use up its owner's attempts.
 // Safe while no session starts for a password account without its password.
 export const action = async ({ request, context }: ActionFunctionArgs) => {
   const found = await findPasswordSession(request, context);
+  if (found === false) return renderUnavailable();
   if (!found) return (await checkLimit(context, "default")) ?? renderNotFound();
 
   const { config, sessionId, userId } = found;
@@ -87,11 +100,7 @@ export const action = async ({ request, context }: ActionFunctionArgs) => {
   const account = await findUserPasswordAccount(userId);
   if (!account) return renderNotFound();
 
-  const fields = await readFields(request, [
-    "current",
-    "password",
-    "confirmation",
-  ]);
+  const fields = await readChange(request);
   if (fields === null) return renderTooLarge();
 
   const { current, password, confirmation } = fields;

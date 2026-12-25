@@ -1,14 +1,19 @@
 import type { ActionFunctionArgs } from "react-router";
-import { checkLimit } from "../../rate-limit/limiter.server.ts";
+import {
+  checkLimit,
+  renderUnavailable,
+} from "../../rate-limit/limiter.server.ts";
 import { redirectTo, serializeSignedOut } from "../flow.server.ts";
-import { checkAuthMiddleware, getSession } from "../lookup.server.ts";
+import { checkAuthMiddleware, lookUpSession } from "../lookup.server.ts";
 import { signOut } from "../sessions.server.ts";
 import { clearLastLogin } from "../silent.server.ts";
 
 export const action = async ({ request, context }: ActionFunctionArgs) => {
   checkAuthMiddleware(context, "/auth/sign-out");
   // Never refuse to end a real session: a stolen one could then stay open.
-  const session = await getSession(context);
+  const session = await lookUpSession(context);
+  if (session === false) return renderUnavailable();
+
   const refusal = session ? null : await checkLimit(context, "auth-sign-out");
   if (refusal) return refusal;
 
