@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./address": "./src/address.ts",
+    "./hosts": "./src/hosts.ts",
     "./rate-limits": "./src/rate-limits.ts",
     "./rules": "./src/rules.ts",
     "./sql": "./src/sql.ts"

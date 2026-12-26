@@ -22,24 +22,17 @@ export const createSsrPlugin = (): Plugin => ({
 const serverEntryId = "virtual:acme/server";
 const resolvedServerEntryId = `\0${serverEntryId}`;
 
-// React Router exports `false` when the app allows no origins.
 // react-router-serve prefers `fetch` to the build, and passes it the socket.
 const serverEntry = `
-import { createNodeFetch, runtime } from "@acme/app/server";
+import { createNodeFetch } from "@acme/app/server";
 import * as build from "virtual:react-router/server-build";
 
 export * from "virtual:react-router/server-build";
 
-const { publicOrigin } = runtime;
-export const allowedActionOrigins =
-  publicOrigin === null
-    ? build.allowedActionOrigins
-    : [...(build.allowedActionOrigins || []), new URL(publicOrigin).host];
-export const fetch = createNodeFetch({ ...build, allowedActionOrigins });
+export const fetch = createNodeFetch(build);
 `;
 
-// Behind a TLS proxy Node sees http: page posts need PUBLIC_ORIGIN listed.
-// Rate limits need the client's socket, which only `fetch` gets.
+// Rate limits and X-Forwarded-Proto need the socket, which only `fetch` gets.
 export const createServerEntryPlugin = (): Plugin => ({
   name: "acme:server-entry",
   apply: "build",

@@ -100,7 +100,6 @@ const setUp = async () => {
 
 const restore = () => {
   runtime.env = runtimeEnv;
-  runtime.publicOrigin = null;
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -162,29 +161,12 @@ describe("a sign-in", () => {
   it("uses __Host- cookies outside the dev server", async () => {
     vi.stubGlobal("__ACME_DEV_SERVER__", false);
     setOidcEnv();
-    runtime.publicOrigin = runtime.name === "node" ? origin : null;
     const browser = createBrowser();
     const response = await browser.post("/auth/oidc/start");
 
     expect(response.headers.getSetCookie().join("\n")).toMatch(
       /^__Host-auth-oidc=[\w-]+; Max-Age=600; Path=\/; HttpOnly; SameSite=Lax; Secure$/u,
     );
-  });
-
-  it("builds the callback from PUBLIC_ORIGIN behind a proxy", async () => {
-    runtime.publicOrigin = "https://ygoma.test";
-    const browser = createBrowser();
-    const authorizationUrl = await startSignIn(browser);
-    const { searchParams } = new URL(authorizationUrl);
-    const redirectUri = "https://ygoma.test/auth/oidc/callback";
-    // The proxy forwards to the server over plain http.
-    const callback = new URL(issuer.authorize(authorizationUrl, ada));
-    const response = await browser.send(
-      `${callback.pathname}${callback.search}`,
-    );
-
-    expect(searchParams.get("redirect_uri")).toBe(redirectUri);
-    expect(response.status).toBe(303);
   });
 
   it("ignores the case and trailing slash of the callback path", async () => {
@@ -247,6 +229,71 @@ describe("a sign-in", () => {
       name: null,
       email: "ada@example.com",
     });
+  });
+});
+
+describe("a sign-in on two listed hosts", () => {
+  beforeEach(async () => {
+    vi.resetModules();
+    vi.stubGlobal("__ACME_DEV_SERVER__", false);
+    vi.stubEnv("TRUSTED_PROXIES", "10.0.0.1");
+    vi.stubEnv("ALLOWED_HOSTS", "ygoma.test, tcg.test:8443");
+    runtimeEnv.ALLOWED_HOSTS = "ygoma.test, tcg.test:8443";
+    await setUp();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    delete runtimeEnv.ALLOWED_HOSTS;
+    restore();
+  });
+
+  // Node gets plain http from a proxy at 10.0.0.1.
+  const createHostBrowser = async (publicOrigin: string) => {
+    const { receiveRequest } = await import("#runtime/request");
+    const app = createAuthApp();
+    const receive: typeof app = (request, context) => {
+      const { host } = new URL(request.url);
+      const headers = new Headers(request.headers);
+      headers.set("Host", host);
+      headers.set("X-Forwarded-Proto", "https");
+      const url =
+        runtime.name === "node"
+          ? request.url.replace("https:", "http:")
+          : request.url;
+      const sent = new Request(new Request(url, request), { headers });
+      const received = receiveRequest(sent, "10.0.0.1");
+      return received instanceof Response
+        ? Promise.resolve(received)
+        : app(received, context);
+    };
+    return createBrowser(receive, undefined, publicOrigin);
+  };
+
+  it.each(["https://ygoma.test", "https://tcg.test:8443"])(
+    "comes back to the callback of %s",
+    async (publicOrigin) => {
+      const browser = await createHostBrowser(publicOrigin);
+      const authorizationUrl = await startSignIn(browser, "/me");
+      const { searchParams } = new URL(authorizationUrl);
+      const callback = issuer.authorize(authorizationUrl, ada);
+      const response = await browser.send(callback);
+
+      expect(searchParams.get("redirect_uri")).toBe(
+        `${publicOrigin}/auth/oidc/callback`,
+      );
+      expect(response.status).toBe(303);
+      expect(response.headers.get("Location")).toBe("/me");
+      expect(await browser.getSignedInUser()).toMatchObject({ name: "Ada" });
+    },
+  );
+
+  it("never starts on another host", async () => {
+    const browser = await createHostBrowser("https://evil.test");
+    const response = await browser.post("/auth/oidc/start");
+
+    expect(response.status).toBe(400);
+    expect(response.headers.getSetCookie()).toEqual([]);
   });
 });
 

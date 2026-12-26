@@ -20,6 +20,10 @@
     "#runtime/rate-limit": {
       "workerd": "@acme/workerd/rate-limit",
       "default": "@acme/node/rate-limit"
+    },
+    "#runtime/request": {
+      "workerd": "@acme/workerd/request",
+      "default": "@acme/node/request"
     }
   },
   "exports": {
