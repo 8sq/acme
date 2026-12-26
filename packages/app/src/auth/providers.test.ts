@@ -17,7 +17,6 @@ const setEnv = (env: Record<string, string | undefined>) => {
 
 const restore = () => {
   runtime.env = runtimeEnv;
-  runtime.publicOrigin = null;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 };
@@ -172,7 +171,6 @@ describe("an invalid config", () => {
 
   it.runIf(isNode)("stops Node on an http issuer in a build", () => {
     vi.stubGlobal("__ACME_DEV_SERVER__", false);
-    runtime.publicOrigin = "https://ygoma.test";
     setEnv({ ...google, AUTH_GOOGLE_ISSUER: "http://localhost:9091" });
 
     expect(getAuthConfig).toThrow("AUTH_GOOGLE_ISSUER must be an https URL");
@@ -185,15 +183,12 @@ describe("an invalid config", () => {
     expect(getAuthProviders()).toEqual([]);
   });
 
-  it.runIf(isNode)(
-    "stops Node outside the dev server without PUBLIC_ORIGIN",
-    () => {
-      vi.stubGlobal("__ACME_DEV_SERVER__", false);
-      setEnv(google);
+  it("need no origin outside the dev server", () => {
+    vi.stubGlobal("__ACME_DEV_SERVER__", false);
+    setEnv(google);
 
-      expect(getAuthConfig).toThrow("PUBLIC_ORIGIN is needed");
-    },
-  );
+    expect(getAuthConfig().problems).toEqual([]);
+  });
 });
 
 describe("a leftover ACME_TEST_LOGIN", () => {

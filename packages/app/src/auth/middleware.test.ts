@@ -8,7 +8,6 @@ import {
   type ServerBuild,
 } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runtime } from "#runtime";
 import { getDb } from "#runtime/db";
 import {
   authMiddleware,
@@ -85,7 +84,8 @@ const createRequest = (
 ) => {
   const headers = new Headers(init.headers);
   if (cookie !== "") headers.set("Cookie", cookie);
-  return new Request(`http://ygoma.test${path}`, { ...init, headers });
+  const url = new URL(path, "http://ygoma.test");
+  return new Request(url, { ...init, headers });
 };
 
 const toCookie = (setCookie: string) => setCookie.split(";")[0] ?? "";
@@ -121,11 +121,7 @@ const resetTables = async () => {
   await createAuth.up(getDb("default"));
 };
 
-// The shell running the tests may set PUBLIC_ORIGIN.
-runtime.publicOrigin = null;
-
 const restore = () => {
-  runtime.publicOrigin = null;
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -504,8 +500,6 @@ describe("cross-site posts", () => {
   beforeEach(resetTables);
   afterEach(restore);
 
-  const host = "ygoma.test";
-
   it.each<{ name: string; headers: Record<string, string> }>([
     { name: "another site", headers: { "Sec-Fetch-Site": "cross-site" } },
     { name: "a sibling subdomain", headers: { "Sec-Fetch-Site": "same-site" } },
@@ -514,23 +508,17 @@ describe("cross-site posts", () => {
       headers: {
         "Sec-Fetch-Site": "cross-site",
         Origin: "http://ygoma.test",
-        Host: host,
       },
     },
+    { name: "another origin", headers: { Origin: "http://evil.test" } },
+    { name: "a sibling origin", headers: { Origin: "http://a.ygoma.test" } },
+    { name: "our https twin", headers: { Origin: "https://ygoma.test" } },
+    { name: "another port", headers: { Origin: "http://ygoma.test:8080" } },
+    { name: "an opaque origin", headers: { Origin: "null" } },
     {
-      name: "another origin",
-      headers: { Origin: "https://evil.test", Host: host },
+      name: "an origin that only the Host header has",
+      headers: { Origin: "http://evil.test", Host: "evil.test" },
     },
-    {
-      name: "a sibling origin",
-      headers: { Origin: "https://other.ygoma.test", Host: host },
-    },
-    {
-      name: "another port",
-      headers: { Origin: "http://ygoma.test:8080", Host: host },
-    },
-    { name: "an opaque origin", headers: { Origin: "null", Host: host } },
-    { name: "no Host", headers: { Origin: "null" } },
   ])("are refused from $name", async ({ headers }) => {
     const action = vi.fn<Handler>(() => "ok");
     const app = createApp({ action });
@@ -547,10 +535,7 @@ describe("cross-site posts", () => {
   it.each<{ name: string; headers: Record<string, string> }>([
     { name: "this site", headers: { "Sec-Fetch-Site": "same-origin" } },
     { name: "the address bar", headers: { "Sec-Fetch-Site": "none" } },
-    {
-      name: "this origin behind a TLS proxy",
-      headers: { Origin: "https://ygoma.test", Host: host },
-    },
+    { name: "this origin", headers: { Origin: "http://ygoma.test" } },
     { name: "a client that is no browser", headers: {} },
   ])("pass from $name", async ({ headers }) => {
     const app = createApp({ action: () => "ok" });
@@ -565,21 +550,14 @@ describe("cross-site posts", () => {
     { origin: "http://ygoma.test", status: 403 },
     { origin: "https://ygoma.test:8443", status: 403 },
     { origin: "https://other.ygoma.test", status: 403 },
-    { origin: "http://app:3000", status: 403 },
     { origin: "null", status: 403 },
-  ])("answer $status to $origin with a public origin", async (post) => {
-    runtime.publicOrigin = "https://ygoma.test";
+  ])("answer $status to $origin on https", async ({ origin, status }) => {
     const app = createApp({ action: () => "ok" });
-    const requests = [host, "app:3000"].map((proxiedHost) => {
-      const headers = { Origin: post.origin, Host: proxiedHost };
-      return app(createRequest("/resource", { method: "POST", headers }));
-    });
-    const responses = await Promise.all(requests);
+    const url = "https://ygoma.test/resource";
+    const headers = { Origin: origin };
+    const response = await app(createRequest(url, { method: "POST", headers }));
 
-    expect(responses.map(({ status }) => status)).toEqual([
-      post.status,
-      post.status,
-    ]);
+    expect(response.status).toBe(status);
   });
 
   it.each(["/page", "/page.data"])(
@@ -597,31 +575,17 @@ describe("cross-site posts", () => {
 
   it.each([
     { origin: "https://other.ygoma.test", status: 403 },
+    { origin: "http://ygoma.test", status: 403 },
     { origin: "https://ygoma.test", status: 200 },
   ])("answer $status to a WebSocket from $origin", async (handshake) => {
     const { origin, status } = handshake;
-    const headers = { Upgrade: "websocket", Origin: origin, Host: host };
+    const headers = { Upgrade: "websocket", Origin: origin };
     const app = createApp({ loader: () => "ok" });
-    const response = await app(createRequest("/resource", { headers }));
+    const url = "https://ygoma.test/resource";
+    const response = await app(createRequest(url, { headers }));
 
     expect(response.status).toBe(status);
   });
-
-  it.each([
-    { origin: "http://ygoma.test", status: 403 },
-    { origin: "https://ygoma.test", status: 200 },
-  ])(
-    "answer $status to a WebSocket from $origin with a public origin",
-    async (handshake) => {
-      runtime.publicOrigin = "https://ygoma.test";
-      const { origin, status } = handshake;
-      const headers = { Upgrade: "websocket", Origin: origin, Host: host };
-      const app = createApp({ loader: () => "ok" });
-      const response = await app(createRequest("/resource", { headers }));
-
-      expect(response.status).toBe(status);
-    },
-  );
 
   it("leaves a cross-site link signed in", async () => {
     const { user, cookie } = await signInAda();

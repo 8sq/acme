@@ -9,7 +9,8 @@
     "./worker": "./src/worker.ts",
     "./d1-rest": "./src/d1-rest.ts",
     "./password": "./src/password.ts",
-    "./rate-limit": "./src/rate-limit.ts"
+    "./rate-limit": "./src/rate-limit.ts",
+    "./request": "./src/request.ts"
   },
   "scripts": {
     "test": "vitest run"

@@ -1,4 +1,3 @@
-import { runtime } from "#runtime";
 import type { LoginChecks } from "./oidc.server.ts";
 import {
   createToken,
@@ -19,9 +18,8 @@ interface LoginState extends LoginChecks {
 
 const privateHeaders = { "Cache-Control": "no-store" };
 
-// Node behind a proxy sees http in `request.url`; Workers see the public URL.
 export const getOrigin = (request: Request) => {
-  return runtime.publicOrigin ?? new URL(request.url).origin;
+  return new URL(request.url).origin;
 };
 
 const pathPattern = /^\/(?![/\\])/u;

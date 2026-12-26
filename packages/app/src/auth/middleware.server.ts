@@ -1,6 +1,6 @@
 import type { MiddlewareFunction } from "react-router";
-import { runtime } from "#runtime";
 import { checkDefaultLimit } from "../rate-limit/limiter.server.ts";
+import { getOrigin } from "./flow.server.ts";
 import { lookupContext, type SessionLookup } from "./lookup.server.ts";
 import { renewSession, setsSessionCookie } from "./sessions.server.ts";
 import { getSilentRedirect } from "./silent.server.ts";
@@ -15,7 +15,8 @@ const cdnCacheHeaders = [
 const safeMethods = new Set(["GET", "HEAD", "OPTIONS"]);
 
 // React Router's own check skips resource routes.
-const isCrossSite = ({ method, headers }: Request) => {
+const isCrossSite = (request: Request) => {
+  const { method, headers } = request;
   // A WebSocket handshake is a GET that any site can open with our cookies.
   if (safeMethods.has(method) && !headers.has("Upgrade")) return false;
 
@@ -24,14 +25,8 @@ const isCrossSite = ({ method, headers }: Request) => {
 
   // Browsers leave Sec-Fetch-Site out on plain http.
   const origin = headers.get("Origin");
-  if (origin === null) return false;
-
   // The scheme counts: a network attacker can serve our host over http.
-  const { publicOrigin } = runtime;
-  if (publicOrigin !== null) return origin !== publicOrigin;
-
-  // Hosts alone: behind a TLS proxy, the server sees http, the browser https.
-  return URL.parse(origin)?.host !== headers.get("Host");
+  return origin !== null && origin !== getOrigin(request);
 };
 
 // A failed lookup has already reached whoever called getUser().

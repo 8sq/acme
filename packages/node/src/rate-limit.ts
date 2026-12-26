@@ -1,11 +1,8 @@
 /// <reference path="./globals.d.ts" />
-import { parseTrustedProxies, resolveClientAddress } from "./client-address.ts";
+import { resolveClientAddress } from "./client-address.ts";
 import { createMemoryStore } from "./rate-limit-store.ts";
+import { trustedProxies } from "./trusted-proxies.ts";
 
-// The dev server has no proxy in front, so a leftover setting must not apply.
-const trustedProxies = parseTrustedProxies(
-  __ACME_DEV_SERVER__ ? "" : process.env.TRUSTED_PROXIES,
-);
 // About 12 MB of keys. A full store refuses new keys until a window ends.
 const store = createMemoryStore({ maxEntries: 100_000 });
 
