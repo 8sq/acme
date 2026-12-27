@@ -25,6 +25,11 @@ on:
         description: Account workers.dev subdomain, used for the environment URL.
         required: true
         type: string
+      allowed-hosts:
+        description: ALLOWED_HOSTS for the Worker, its workers.dev host included; empty answers on any host.
+        required: false
+        type: string
+        default: ""
       ephemeral-labels:
         description: Comma-separated PR labels whose preview is deleted right after its deploy and probe.
         required: false
@@ -66,7 +71,7 @@ jobs:
   checks:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
-    # Reads the environment's secrets; no checkout, so no repo code runs beside them.
+    # Reads the environment's secrets: the only repo code here is the hosts parser.
     environment:
       name: ${{ inputs.app }}-${{ inputs.environment }}
       deployment: false
@@ -199,6 +204,42 @@ jobs:
           esac
 
           echo "scoped-slug=$(slugify "$APP-$slug")" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the hosts parser
+        if: inputs.allowed-hosts != '' && steps.checks.outputs.should-deploy == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packages/shared/src/hosts.ts
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Node
+        if: inputs.allowed-hosts != '' && steps.checks.outputs.should-deploy == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+
+      # The probe asks the workers.dev host for `/`, but only once the deploy is live.
+      - name: Check the allowed hosts
+        if: inputs.allowed-hosts != '' && steps.checks.outputs.should-deploy == 'true'
+        env:
+          ALLOWED_HOSTS: ${{ inputs.allowed-hosts }}
+          WORKER_URL: https://${{ steps.names.outputs.scoped-slug }}.${{ inputs.workers-subdomain }}.workers.dev
+        run: |
+          # As nobody: as the runner's user, it could read the job's secrets.
+          cat packages/shared/src/hosts.ts - << 'EOF' |
+          const { ALLOWED_HOSTS, WORKER_URL = "" } = process.env;
+          try {
+            const url = new URL(WORKER_URL);
+            const refusal = checkHost(parseAllowedHosts(ALLOWED_HOSTS), "GET", url);
+            if (refusal) throw new Error(`ALLOWED_HOSTS must include ${url.host}`);
+          } catch (error) {
+            console.log(`::error::${error.message}`);
+            process.exitCode = 1;
+          }
+          EOF
+            sudo --user=nobody --preserve-env=ALLOWED_HOSTS,WORKER_URL \
+              "$(command -v node)" --permission --input-type=module-typescript -
 
   # No secrets here: build and dependency code run in this job only.
   build:
@@ -421,6 +462,7 @@ jobs:
           DEPLOY_ENV: ${{ inputs.environment }}
           WORKER: ${{ needs.checks.outputs.scoped-slug }}
           WORKERS_SUBDOMAIN: ${{ inputs.workers-subdomain }}
+          ALLOWED_HOSTS: ${{ inputs.allowed-hosts }}
           CONFIG: ${{ runner.temp }}/build/server/wrangler.json
         run: |
           # Refuse to run build commands or container builds from wrangler config files.
@@ -432,6 +474,12 @@ jobs:
           # Vars show in the dashboard and deployment logs.
           if ! jq -e '(.vars // {}) | has("AUTH_PASSWORD_PEPPER") or has("AUTH_PASSWORD_PEPPER_PREVIOUS") | not' "$CONFIG" > /dev/null; then
             echo "::error::The built wrangler.json sets a password pepper in vars; refusing to deploy it."
+            exit 1
+          fi
+
+          # The checks job reads only the input.
+          if ! jq -e '(.vars // {}) | has("ALLOWED_HOSTS") | not' "$CONFIG" > /dev/null; then
+            echo "::error::The built wrangler.json sets ALLOWED_HOSTS in vars; pass allowed-hosts to this workflow instead."
             exit 1
           fi
 
@@ -483,7 +531,13 @@ jobs:
             done
           fi
 
-          pnpm exec wrangler deploy --config "$CONFIG" --name "$WORKER" --secrets-file <(printf '%s' "$secrets")
+          # Without the flag, a deploy also clears the list of an earlier one.
+          vars=()
+          if [ -n "$ALLOWED_HOSTS" ]; then
+            vars=(--var "ALLOWED_HOSTS:$ALLOWED_HOSTS")
+          fi
+
+          pnpm exec wrangler deploy --config "$CONFIG" --name "$WORKER" "${vars[@]}" --secrets-file <(printf '%s' "$secrets")
 
           # Set by deploys before the test login's removal; the app ignores it.
           if [ "${has_test_login:-false}" = "true" ]; then

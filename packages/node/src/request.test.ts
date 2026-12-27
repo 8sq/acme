@@ -1,3 +1,6 @@
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const proxy = "10.0.0.1";
@@ -271,5 +274,18 @@ describe("the rewritten request", () => {
 
     expect(signal.aborted).toBe(true);
     expect(signal.reason).toBe(reason);
+  });
+});
+
+describe("the hosts parser", () => {
+  // target-cloudflare.yml pipes the file to node: an import would fail there.
+  it("runs alone from stdin, as the deploy checks do", () => {
+    const file = path.join(import.meta.dirname, "../../shared/src/hosts.ts");
+    const check = 'console.log(parseAllowedHosts("a.test:81")[0].port);';
+    const input = `${readFileSync(file, "utf8")}\n${check}`;
+    const flags = ["--permission", "--input-type=module-typescript", "-"];
+    const run = spawnSync(process.execPath, flags, { input, encoding: "utf8" });
+
+    expect(run).toMatchObject({ status: 0, stdout: "81\n" });
   });
 });
