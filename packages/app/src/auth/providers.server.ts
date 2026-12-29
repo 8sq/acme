@@ -98,11 +98,6 @@ const parseAuthConfig = (env: Record<string, unknown>): AuthConfig => {
     if (provider) providers.set(name, provider);
   }
 
-  const needsOrigin = runtime.name === "node" && !__ACME_DEV_SERVER__;
-  if (needsOrigin && names.size > 0 && runtime.publicOrigin === null) {
-    problems.push("PUBLIC_ORIGIN is needed beside AUTH_* providers");
-  }
-
   const password = readPasswordConfig(env, problems);
   const config = { providers, password, problems };
   if (problems.length === 0) return config;

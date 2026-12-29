@@ -11,7 +11,7 @@ const getFamily = ({ version }: Address) => {
   return version === 4 ? "ipv4" : "ipv6";
 };
 
-const isIn = (list: BlockList, address: Address) => {
+export const isIn = (list: BlockList, address: Address) => {
   return list.check(formatAddress(address), getFamily(address));
 };
 
@@ -71,6 +71,10 @@ for (const [network, prefix] of [
 ] as const) {
   privateRanges.addSubnet(network, prefix, "ipv6");
 }
+
+export const isPrivate = (address: Address) => {
+  return isIn(privateRanges, address);
+};
 
 const loggedCauses = new Set<string>();
 let hasWarnedForwarded = false;
@@ -132,7 +136,7 @@ export const resolveClientAddress = (
     return resolveForwarded(address, forwardedFor, trusted);
   }
 
-  if (forwardedFor !== null && isIn(privateRanges, address)) {
+  if (forwardedFor !== null && isPrivate(address)) {
     warnForwarded(address);
   }
   return getAddressKey(address);

@@ -23,7 +23,7 @@ export const createFixture = (name: string) => {
     const [bin = "", ...args] = command;
     const inherited = {
       ...process.env,
-      PUBLIC_ORIGIN: undefined,
+      ALLOWED_HOSTS: undefined,
       TRUSTED_PROXIES: undefined,
     };
     const child = spawn(path.join(binPath, bin), args, {

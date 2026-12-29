@@ -9,6 +9,7 @@ export const origin = "http://ygoma.test";
 export const createBrowser = (
   app = createAuthApp(),
   address = "198.51.100.7",
+  baseUrl = origin,
 ) => {
   const jar = new Map<string, string>();
   const send = async (url: string, init: RequestInit = {}) => {
@@ -18,7 +19,7 @@ export const createBrowser = (
     if (cookie.length > 0) headers.set("Cookie", cookie.join("; "));
     const context = new RouterContextProvider();
     context.set(peerContext, address);
-    const request = new Request(new URL(url, origin), { ...init, headers });
+    const request = new Request(new URL(url, baseUrl), { ...init, headers });
     const response = await app(request, context);
     for (const setCookie of response.headers.getSetCookie()) {
       const [pair = "", ...attributes] = setCookie.split("; ");

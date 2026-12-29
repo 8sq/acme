@@ -1,5 +1,6 @@
 import { checkSkippedRoutes } from "@acme/shared/rate-limits";
 import { createRequestHandler, type ServerBuild } from "react-router";
+import { receiveRequest } from "./request.ts";
 import { type StagingAuthEnv, withStagingAuth } from "./with-staging-auth.ts";
 
 interface Env extends StagingAuthEnv {
@@ -25,6 +26,11 @@ const serve = async (request: Request, env: Env) => {
   return asset.status === 404 ? handleRequest(request) : asset;
 };
 
+const serveGated = withStagingAuth(serve);
+
 export default {
-  fetch: withStagingAuth(serve),
+  fetch: async (request: Request, env: Env) => {
+    const received = receiveRequest(request);
+    return received instanceof Response ? received : serveGated(received, env);
+  },
 } satisfies ExportedHandler<Env>;

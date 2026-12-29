@@ -38,6 +38,7 @@ jobs:
       app: ygoma
       environment: staging
       workers-subdomain: ygoma-stg
+      allowed-hosts: ygoma-staging.ygoma-stg.workers.dev
       required-secrets: AUTH_GOOGLE_CLIENT_ID AUTH_GOOGLE_CLIENT_SECRET AUTH_PASSWORD_PEPPER
     # Caller-side values are empty; named here so the called jobs read ygoma-staging's.
     secrets:

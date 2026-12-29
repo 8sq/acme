@@ -282,8 +282,8 @@ describe.each(backends)("migrate.js on $name", ({ createEnv }) => {
     expect(await getTables(env.DEFAULT_DATABASE_URL)).toEqual([]);
   });
 
-  it("ignores a PUBLIC_ORIGIN that stops the server", async () => {
-    const run = await runMigrate({ ...env, PUBLIC_ORIGIN: "ygoma.test" });
+  it("ignores an ALLOWED_HOSTS that stops the server", async () => {
+    const run = await runMigrate({ ...env, ALLOWED_HOSTS: "https://a.test" });
 
     expect(run).toMatchObject({ code: 0, stderr: "" });
   });

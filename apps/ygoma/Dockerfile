@@ -29,26 +29,19 @@ RUN mkdir /var/lib/ygoma && chown node:node /var/lib/ygoma
 VOLUME /var/lib/ygoma
 USER node
 EXPOSE 3000
-# Behind an HTTPS proxy, set PUBLIC_ORIGIN to the address browsers use, such as
-# https://yugioh.ma. Page forms sent from any other address answer 400.
-# Without authMiddleware, posts from http:// on that same host still pass.
-# Sign-in, beside PUBLIC_ORIGIN: AUTH_GOOGLE_CLIENT_ID and _CLIENT_SECRET, or for
-# a self-hosted OpenID provider AUTH_OIDC_CLIENT_ID, _CLIENT_SECRET, _ISSUER.
-# Renaming them, or swapping the provider behind an issuer, makes new accounts.
-# Password sign-in: set AUTH_PASSWORD_PEPPER, from
-# openssl rand 32 | basenc --base64url | tr -d =, kept apart from database
-# backups. Losing the pepper locks out every password user.
-# Anyone may sign up; AUTH_PASSWORD_SIGN_UP=off closes it.
-# Each password hash takes 16 MiB, and 2 run at once.
-# AUTH_PASSWORD_BREACH_CHECK=off stops sending new passwords' SHA-1 prefix to
-# Have I Been Pwned. Rotate: old pepper to AUTH_PASSWORD_PEPPER_PREVIOUS, then
-# a new one. Users move on sign-in; dropping the old one locks out the rest,
-# and dumps stolen with the old one stay crackable.
-# Rate limits count by client address: behind a proxy, set TRUSTED_PROXIES to
-# its addresses as CIDRs, else every request counts as the proxy's. Unset trusts
-# none. Docker's userland proxy (published ports without iptables) makes every
-# client the gateway's address: avoid it.
-# Each replica counts on its own: 3 replicas allow up to 3 times each limit.
+# ALLOWED_HOSTS: such as yugioh.ma,www.yugioh.ma. Unset answers on any host.
+# TRUSTED_PROXIES: the proxy's CIDRs. Without it, forms sent over HTTPS answer
+# 400 and every client shares the proxy's rate limit.
+# The proxy must pass Host, set X-Forwarded-Proto and X-Forwarded-For, and
+# redirect or refuse plain http.
+# AUTH_GOOGLE_* or AUTH_OIDC_*: CLIENT_ID, CLIENT_SECRET, and ISSUER for OIDC.
+# Renaming a provider or changing its issuer makes new accounts.
+# AUTH_PASSWORD_PEPPER: openssl rand 32 | basenc --base64url | tr -d =
+# Losing the pepper locks out every password user. Keep it out of backups.
+# AUTH_PASSWORD_PEPPER_PREVIOUS: the old pepper, after a change. Removing it
+# locks out users who have not signed in since.
+# AUTH_PASSWORD_SIGN_UP=off closes sign-up, which is open to anyone.
+# AUTH_PASSWORD_BREACH_CHECK=off stops the calls to Have I Been Pwned.
 
 # Through node: the slim image has neither curl nor wget.
 # Plain /_health, not ?full: liveness must not mark a degraded app unhealthy.

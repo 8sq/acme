@@ -31,6 +31,7 @@ export default defineConfig({
     }),
   ],
   define: {
+    __ACME_DEV_SERVER__: "false",
     __ACME_RATE_LIMITS__: JSON.stringify({
       default: { tiers: {}, skip: ["/echo"] },
     }),
