@@ -1,4 +1,4 @@
-FROM node:24.24.0-trixie
+FROM node:26.15.1-trixie
 
 # pnpm switches itself to the version pinned in package.json
 RUN npm install -g pnpm
